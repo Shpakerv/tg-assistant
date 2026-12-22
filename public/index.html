@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#101827">
+<title>TG Assistant</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{color-scheme:dark;--bg:var(--tg-theme-bg-color,#0d1522);--panel:var(--tg-theme-secondary-bg-color,#172235);--text:var(--tg-theme-text-color,#f3f6fb);--muted:var(--tg-theme-hint-color,#91a0b5);--accent:var(--tg-theme-button-color,#4d91f7);--line:rgba(145,160,181,.16);--danger:#ff647c;--good:#38c995}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:env(safe-area-inset-top) 0 calc(82px + env(safe-area-inset-bottom));-webkit-font-smoothing:antialiased}
+header{padding:22px 18px 16px;background:linear-gradient(145deg,#172b49,#111b2c 72%);border-bottom:1px solid var(--line)}
+.top{display:flex;align-items:center;gap:12px}.logo{width:44px;height:44px;border-radius:15px;background:#284b79;display:grid;place-items:center;font-size:23px}.brand{font-weight:800;font-size:20px;letter-spacing:-.4px}.sub{color:#a9bad1;font-size:12px;margin-top:3px}.status{margin-left:auto;border:1px solid rgba(56,201,149,.35);color:#70e1b5;background:rgba(56,201,149,.1);border-radius:20px;padding:6px 9px;font-size:11px;font-weight:700}
+main{padding:17px 15px;max-width:760px;margin:auto}.welcome{font-size:21px;font-weight:800;letter-spacing:-.5px;margin:3px 2px 5px}.hint{color:var(--muted);font-size:13px;margin:0 2px 17px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.stat,.card{background:var(--panel);border:1px solid var(--line);border-radius:17px;padding:15px}.stat .icon{font-size:18px}.stat .num{font-size:25px;font-weight:800;letter-spacing:-.7px;margin-top:9px}.stat .label{font-size:12px;color:var(--muted);margin-top:3px}
+.section-head{display:flex;align-items:center;justify-content:space-between;margin:23px 2px 11px}.section-head h2{font-size:16px;margin:0;font-weight:750}.link{color:var(--accent);border:0;background:none;font:inherit;font-size:12px}
+.list{display:flex;flex-direction:column;gap:9px}.item{display:flex;align-items:center;gap:11px;background:var(--panel);border:1px solid var(--line);border-radius:15px;padding:13px;text-align:left;color:var(--text);width:100%;font:inherit}.avatar{width:38px;height:38px;border-radius:13px;background:rgba(77,145,247,.16);color:#80b5ff;display:grid;place-items:center;font-weight:800;flex:none}.item-main{min-width:0;flex:1}.item-title{font-size:14px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.item-sub{font-size:12px;color:var(--muted);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.count{font-size:11px;color:var(--muted);white-space:nowrap}
+nav{position:fixed;z-index:5;bottom:0;left:0;right:0;padding:9px 8px calc(9px + env(safe-area-inset-bottom));background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(18px);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(4,1fr)}nav button{background:none;border:0;color:var(--muted);font:inherit;font-size:10px;padding:5px 1px;display:flex;flex-direction:column;align-items:center;gap:4px}nav button b{font-size:20px;font-weight:500}nav button.active{color:var(--accent);font-weight:700}
+input{width:100%;border:1px solid var(--line);background:var(--panel);color:var(--text);padding:14px;border-radius:14px;font:inherit;outline:none}input:focus{border-color:var(--accent)}.searchrow{display:flex;gap:8px}.primary{background:var(--accent);color:white;border:0;border-radius:13px;padding:0 17px;font-weight:700;font-size:14px}
+.message{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:13px;margin-bottom:9px}.message-top{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--muted)}.message-text{font-size:14px;line-height:1.45;margin-top:8px;white-space:pre-wrap;overflow-wrap:anywhere}.deleted{color:var(--danger);font-size:11px;font-weight:700}.back{border:0;background:none;color:var(--accent);font:inherit;font-weight:700;padding:5px 0 15px}.empty,.loading{color:var(--muted);text-align:center;padding:30px 12px;font-size:13px}.notice{background:rgba(77,145,247,.1);border:1px solid rgba(77,145,247,.22);border-radius:14px;padding:13px;color:var(--muted);font-size:12px;line-height:1.5;margin-top:16px}
+.hidden{display:none!important}.toolbar{display:flex;gap:8px;margin:12px 0}.toolbar button{background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:9px 12px;color:var(--text);font-size:12px}
+</style>
+</head>
+<body>
+<header><div class="top"><div class="logo">✦</div><div><div class="brand">TG Assistant</div><div class="sub">Управление архивом сообщений</div></div><div class="status">● Активен</div></div></header>
+<main>
+<section id="home">
+<div class="welcome">Добро пожаловать</div><p class="hint">Весь архив и инструменты — в одном месте.</p>
+<div class="grid" id="stats"><div class="loading">Загружаем статистику…</div></div>
+<div class="section-head"><h2>Последние сообщения</h2><button class="link" onclick="showTab('recent')">Все сообщения →</button></div>
+<div id="homeRecent" class="list"><div class="loading">Загрузка…</div></div>
+<div class="notice">Архивируются только сообщения и события, которые Telegram передаёт подключённому Business-боту с выданными разрешениями.</div>
+</section>
+<section id="chats" class="hidden"><div class="welcome">Переписки</div><p class="hint">Открой чат, чтобы просмотреть сохранённые сообщения.</p><div id="chatList" class="list"><div class="loading">Загрузка чатов…</div></div></section>
+<section id="recent" class="hidden"><div class="welcome">Последние сообщения</div><p class="hint">Недавно добавленные сообщения из архива.</p><div id="recentList"></div></section>
+<section id="search" class="hidden"><div class="welcome">Поиск по архиву</div><p class="hint">Ищи по тексту, подписи, автору или названию чата.</p><form class="searchrow" id="searchForm"><input id="query" placeholder="Например: привет или @username" autocomplete="off"><button class="primary">Найти</button></form><div id="searchResults" style="margin-top:14px"></div></section>
+<section id="events" class="hidden"><div class="welcome">События архива</div><p class="hint">Последние зафиксированные удаления и изменения.</p><div id="eventList"><div class="loading">Загрузка…</div></div></section>
+<section id="detail" class="hidden"><button class="back" onclick="showTab('chats')">← К списку чатов</button><div class="welcome" id="detailTitle">Переписка</div><p class="hint" id="detailMeta"></p><div class="toolbar"><button onclick="pageConversation(-30)">← Ранее</button><button onclick="pageConversation(30)">Позже →</button></div><div id="conversation"></div></section>
+<section id="history" class="hidden"><button class="back" onclick="backToDetail()">← К переписке</button><div class="welcome">История сообщения</div><p class="hint" id="historyMeta"></p><div id="historyContent"></div></section>
+</main>
+<nav>
+<button class="active" data-tab="home" onclick="showTab('home')"><b>⌂</b>Главная</button>
+<button data-tab="chats" onclick="showTab('chats')"><b>▤</b>Чаты</button>
+<button data-tab="search" onclick="showTab('search')"><b>⌕</b>Поиск</button>
+<button data-tab="events" onclick="showTab('events')"><b>◷</b>События</button>
+</nav>
+<script>
+const tg=window.Telegram?.WebApp;tg?.ready();tg?.expand();
+const initData=tg?.initData||"";let currentChat=null,currentOffset=0,previousSection="detail";
+const $=id=>document.getElementById(id);
+function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+function date(v){if(!v)return "Дата неизвестна";const d=new Date(Number(v)*1000);return d.toLocaleString("ru-RU",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"});}
+async function api(path){if(!initData)throw new Error("Открой мини-приложение через кнопку в Telegram-боте.");const r=await fetch(path,{headers:{"X-Telegram-Init-Data":initData}});const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||"Ошибка загрузки");return j.data;}
+function fail(el,e){$(el).innerHTML='<div class="empty">'+esc(e.message)+'</div>';}
+function showTab(tab){document.querySelectorAll("main>section").forEach(s=>s.classList.add("hidden"));$(tab).classList.remove("hidden");document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("active",b.dataset.tab===tab));if(tab==="chats")loadChats();if(tab==="recent")loadRecent("recentList");if(tab==="events")loadEvents();}
+function statsView(s){$("stats").innerHTML=[["▤","Чаты",s.chats],["✉","Сообщения",s.messages],["✎","Истории изменений",s.versions],["⌫","Удаления",s.deletions]].map(x=>'<div class="stat"><div class="icon">'+x[0]+'</div><div class="num">'+Number(x[2]).toLocaleString("ru-RU")+'</div><div class="label">'+x[1]+'</div></div>').join("");}
+function msgCard(m,withChat){const name=m.title||(m.username?"@"+m.username:m.chat_id);const val=m.text||m.caption||(m.media_type?"["+m.media_type+"]":"[Сообщение без текста]");return '<div class="message"><div class="message-top"><span>'+esc(m.sender_name||"Неизвестный автор")+(withChat?" · "+esc(name):"")+'</span><span>'+date(m.message_date)+'</span></div><div class="message-text">'+esc(val)+'</div>'+(m.is_deleted?'<div class="deleted">УДАЛЕНО</div>':"")+'<div class="toolbar"><button onclick="openHistory(\''+esc(m.chat_id)+'\',\''+esc(m.message_id)+'\')">История изменений</button></div></div>';}
+async function loadHome(){try{const s=await api("/api/stats");statsView(s);const rows=await api("/api/recent");$("homeRecent").innerHTML=rows.slice(0,4).map(m=>msgCard(m,true)).join("")||'<div class="empty">Архив пока пуст.</div>';}catch(e){fail("stats",e);$("homeRecent").innerHTML='<div class="empty">'+esc(e.message)+'</div>';}}
+async function loadChats(){try{const rows=await api("/api/chats");$("chatList").innerHTML=rows.map(c=>'<button class="item" onclick="openChat(\''+esc(c.chat_id)+'\',\''+esc(c.title||c.username||c.chat_id)+'\')"><div class="avatar">✉</div><div class="item-main"><div class="item-title">'+esc(c.title||(c.username?"@"+c.username:c.chat_id))+'</div><div class="item-sub">Последняя активность: '+date(Number(c.last_seen_at)/1000)+'</div></div><div class="count">'+Number(c.message_count)+' сообщ.　›</div></button>').join("")||'<div class="empty">Сохранённых чатов пока нет.</div>';}catch(e){fail("chatList",e);}}
+async function loadRecent(target){try{const rows=await api("/api/recent");$(target).innerHTML=rows.map(m=>msgCard(m,true)).join("")||'<div class="empty">Архив пока пуст.</div>';}catch(e){fail(target,e);}}
+$("searchForm").addEventListener("submit",async e=>{e.preventDefault();const q=$("query").value.trim();if(!q)return;$("searchResults").innerHTML='<div class="loading">Ищем…</div>';try{const rows=await api("/api/search?q="+encodeURIComponent(q));$("searchResults").innerHTML=rows.map(m=>msgCard(m,true)).join("")||'<div class="empty">Совпадений не найдено.</div>';}catch(err){$("searchResults").innerHTML='<div class="empty">'+esc(err.message)+'</div>';}});
+async function openChat(id,title){currentChat={id,title};currentOffset=0;$("detailTitle").textContent=title;$("detailMeta").textContent="Загружаем сообщения…";showTab("detail");await renderConversation();}
+async function renderConversation(){try{const d=await api("/api/conversation?chat_id="+encodeURIComponent(currentChat.id)+"&offset="+currentOffset);$("detailMeta").textContent="Сообщений: "+d.total+" · Показаны "+(d.total?currentOffset+1:0)+"–"+Math.min(currentOffset+30,d.total);$("conversation").innerHTML=d.messages.map(m=>msgCard(m,false)).join("")||'<div class="empty">В этом чате нет сохранённых сообщений.</div>';}catch(e){fail("conversation",e);}}
+function pageConversation(delta){if(!currentChat)return;currentOffset=Math.max(0,currentOffset+delta);renderConversation();}
+async function openHistory(chatId,messageId){previousSection=document.querySelector("main>section:not(.hidden)")?.id||"detail";$("historyMeta").textContent="Сообщение #"+messageId;$("historyContent").innerHTML='<div class="loading">Загружаем историю…</div>';showTab("history");try{const d=await api("/api/history?chat_id="+encodeURIComponent(chatId)+"&message_id="+encodeURIComponent(messageId));let html=d.versions.map((v,i)=>'<div class="message"><div class="message-top">Предыдущая версия '+(i+1)+' · '+date(Number(v.version_date)/1000)+'</div><div class="message-text">'+esc(v.text||v.caption||"[Медиа без текста]")+'</div></div>').join("");if(d.current)html+='<div class="message"><div class="message-top">Текущая версия · '+date(d.current.message_date)+'</div><div class="message-text">'+esc(d.current.text||d.current.caption||"["+ (d.current.media_type||"Без текста")+"]")+'</div>'+(d.current.is_deleted?'<div class="deleted">Сообщение удалено</div>':"")+'</div>';$("historyContent").innerHTML=html||'<div class="empty">История версий не найдена. Возможно, сообщение не редактировалось после подключения архива.</div>';}catch(e){fail("historyContent",e);}}
+function backToDetail(){showTab(currentChat?"detail":"home");}
+async function loadEvents(){try{const rows=await api("/api/events");$("eventList").innerHTML=rows.map(e=>'<div class="message"><div class="message-top"><span>'+(e.event_type==="deleted"?"🗑 Удаление":"✎ "+esc(e.event_type))+'</span><span>'+date(Number(e.event_date)/1000)+'</span></div><div class="message-text">Чат: '+esc(e.chat_id)+'<br>Сообщение: '+esc(e.message_id)+'</div></div>').join("")||'<div class="empty">Событий пока нет.</div>';}catch(e){fail("eventList",e);}}
+if(!initData){$("stats").innerHTML='<div class="empty" style="grid-column:1/-1">Открой приложение из Telegram через кнопку «Открыть TG Assistant» в меню бота.</div>';$("homeRecent").innerHTML="";}else loadHome();
+</script>
+</body></html>
