@@ -557,6 +557,11 @@ async function showStats(chatId, env, messageId) {
 async function handleCallback(q, env) {
   const chatId = q.message?.chat?.id;
   const callbackData = q.data || "";
+  const callerId = String(q.from?.id || "");
+  if (callerId !== String(env.ADMIN_ID) && await isUserBlocked(callerId,env)) {
+    await tg("answerCallbackQuery",{callback_query_id:q.id,text:"Доступ заблокирован администратором."},env);
+    return;
+  }
   if (callbackData.startsWith("subscription:buy:") || callbackData === "subscription:buy30") {
     await tg("answerCallbackQuery", { callback_query_id: q.id }, env);
     const userId = String(q.from?.id || "");
@@ -659,6 +664,7 @@ async function gateBusinessUpdate(update, env) {
   if (!connectionId) return true;
   const connection = await env.DB.prepare("SELECT owner_user_id FROM business_connections WHERE id=? AND is_enabled=1").bind(connectionId).first();
   if (!connection) return true;
+  if (String(connection.owner_user_id) !== String(env.ADMIN_ID) && await isUserBlocked(connection.owner_user_id,env)) return false;
   if (String(connection.owner_user_id) === String(env.ADMIN_ID)) return true;
   const status = await subscriptionStatus(connection.owner_user_id, env);
   if (status.active) return true;
