@@ -695,6 +695,29 @@ async function saveMessage(m, env) {
   `).bind(m.business_connection_id, m.chat.id, m.message_id, s.id, s.name, m.date,
     m.text || null, m.caption || null, type, fileId, now, now).run();
 
+  // Диагностика ответа на сообщение: проверяем только то, что Telegram
+  // официально вложил в reply_to_message. Обычную обработку медиа не меняем.
+  if (m.reply_to_message) {
+    const reply = m.reply_to_message;
+    const [replyType, replyFileId] = mediaOf(reply);
+    const replyKind = replyType || (reply.text ? "текст" : (reply.caption ? "подпись" : "без вложения"));
+    const connection = await env.DB.prepare(
+      "SELECT user_chat_id FROM business_connections WHERE id=? AND is_enabled=1"
+    ).bind(m.business_connection_id).first();
+    if (connection?.user_chat_id) {
+      const result = replyFileId
+        ? "✅ Telegram передал исходное вложение в reply_to_message.\nТип: " + replyKind +
+          "\nID исходного сообщения: " + reply.message_id +
+          "\n\nЭто подтверждает доступность файла через Bot API, но само по себе не доказывает, что медиа было таймерным."
+        : "⚠️ Telegram передал reply_to_message, но исходное медиа в нём отсутствует.\nСодержимое: " + replyKind +
+          "\nID исходного сообщения: " + reply.message_id;
+      await notify(result, env, connection.user_chat_id);
+    }
+  } else if (m.reply_to_message === undefined && m.text) {
+    // Не уведомляем о каждом обычном сообщении: отсутствие reply_to_message
+    // не является доказательством того, что пользователь отвечал на таймерное медиа.
+  }
+
 }
 
 async function editMessage(m, env) {
