@@ -57,6 +57,89 @@ async function createBackup(env) {
   return { rows: Object.fromEntries(tableNames.map(name => [name, backup.tables[name].length])), sizeMb };
 }
 
+const BACKUP_TABLES = ["business_connections", "chats", "messages", "message_versions", "events"];
+const RESTORE_DELETE_ORDER = ["events", "message_versions", "messages", "chats", "business_connections"];
+
+async function readBackupDocument(message, env) {
+  const doc = message.reply_to_message?.document;
+  if (!doc?.file_id) throw new Error("Ответь командой /restore на сообщение с JSON-файлом резервной копии.");
+  if (doc.file_size && doc.file_size > 19 * 1024 * 1024) throw new Error("Файл слишком большой для безопасной загрузки через Telegram.");
+  const fileInfo = await tg("getFile", { file_id: doc.file_id }, env);
+  if (!fileInfo.file_path) throw new Error("Telegram не вернул путь к файлу.");
+  const response = await fetch("https://api.telegram.org/file/bot" + env.BOT_TOKEN + "/" + fileInfo.file_path);
+  if (!response.ok) throw new Error("Не удалось скачать резервную копию из Telegram.");
+  const raw = await response.text();
+  let backup;
+  try { backup = JSON.parse(raw); } catch { throw new Error("Файл не является корректным JSON."); }
+  if (backup?.service !== "TG Assistant" || backup?.format_version !== 1 || !backup.tables) {
+    throw new Error("Это не поддерживаемая резервная копия TG Assistant.");
+  }
+  for (const table of BACKUP_TABLES) {
+    if (!Array.isArray(backup.tables[table])) throw new Error("В копии отсутствует таблица " + table + ".");
+  }
+  return backup;
+}
+
+async function validateBackupForRestore(backup, env) {
+  const schemas = {};
+  let rowCount = 0;
+  for (const table of BACKUP_TABLES) {
+    const info = await env.DB.prepare("PRAGMA table_info(" + table + ")").all();
+    const columns = (info.results || []).map(x => x.name);
+    if (!columns.length) throw new Error("Не удалось проверить структуру таблицы " + table + ".");
+    schemas[table] = columns;
+    const rows = backup.tables[table];
+    rowCount += rows.length;
+    for (const row of rows) {
+      if (!row || typeof row !== "object" || Array.isArray(row)) throw new Error("Некорректная запись в таблице " + table + ".");
+      const keys = Object.keys(row);
+      if (keys.length !== columns.length || columns.some(c => !Object.prototype.hasOwnProperty.call(row, c)) ||
+          keys.some(k => !columns.includes(k))) {
+        throw new Error("Структура записей таблицы " + table + " не совпадает с текущей базой. Восстановление отменено.");
+      }
+    }
+  }
+  if (rowCount > 1500) throw new Error("В копии " + rowCount + " записей. Пока безопасно восстанавливаются копии до 1500 записей за один запуск.");
+  return { schemas, rowCount };
+}
+
+async function restoreBackupFromMessage(message, env, confirmed) {
+  const backup = await readBackupDocument(message, env);
+  const { schemas, rowCount } = await validateBackupForRestore(backup, env);
+  const counts = BACKUP_TABLES.map(t => t + ": " + backup.tables[t].length).join("\n");
+  if (!confirmed) {
+    await tg("sendMessage", {
+      chat_id: message.chat.id,
+      text: "🔍 Резервная копия проверена.\nДата создания: " + (backup.created_at || "не указана") +
+        "\nВсего записей: " + rowCount + "\n\n" + counts +
+        "\n\n⚠️ Подтверждение заменит текущие данные во всех пяти таблицах. " +
+        "Перед заменой будет отправлена дополнительная резервная копия.\n\n" +
+        "Если всё верно, ответь на ТОТ ЖЕ JSON-файл командой /restore CONFIRM. До подтверждения база не меняется."
+    }, env);
+    return;
+  }
+  await createBackup(env);
+  const statements = [];
+  for (const table of RESTORE_DELETE_ORDER) {
+    statements.push(env.DB.prepare("DELETE FROM " + table));
+  }
+  for (const table of BACKUP_TABLES) {
+    const columns = schemas[table];
+    const quoted = columns.map(c => '"' + c.replace(/"/g, '""') + '"').join(", ");
+    const placeholders = columns.map(() => "?").join(", ");
+    for (const row of backup.tables[table]) {
+      statements.push(env.DB.prepare("INSERT INTO " + table + " (" + quoted + ") VALUES (" + placeholders + ")")
+        .bind(...columns.map(c => row[c])));
+    }
+  }
+  await env.DB.batch(statements);
+  await tg("sendMessage", {
+    chat_id: message.chat.id,
+    text: "✅ Восстановление завершено.\n" + counts +
+      "\n\nТекущие данные заменены содержимым резервной копии от " + (backup.created_at || "неизвестной даты") + "."
+  }, env);
+}
+
 async function tg(method, payload, env) {
   const r = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`, {
     method: "POST", headers: { "Content-Type": "application/json" },
@@ -379,6 +462,15 @@ async function handleUpdate(u, env) {
     const command = messageText.split(" ")[0];
     if (command === "/start" || command === "/menu") await showMenu(u.message.chat.id, env);
     if (command === "/status") await notify("TG Assistant работает. D1 подключена.", env);
+    if (command === "/restore") {
+      const confirmed = messageText === "/restore CONFIRM";
+      try {
+        await restoreBackupFromMessage(u.message, env, confirmed);
+      } catch (error) {
+        console.error("Restore failed:", error);
+        await notify("⚠️ Восстановление не выполнено: " + (error.message || error), env);
+      }
+    }
     if (command === "/backup") {
       try {
         const result = await createBackup(env);
