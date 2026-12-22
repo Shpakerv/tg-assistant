@@ -111,18 +111,18 @@ async function searchArchive(chatId, query, env, messageId) {
   const q = query.trim().slice(0, 100);
   if (!q) return editPanel(chatId, messageId,
     "🔎 Поиск по архиву\\n\\nИспользуй команду:\\n/search слово или фраза\\n\\nПоиск проверяет текст, подписи, имя автора и название/username чата.", env);
-  const pattern = "%" + q.replace(/[%_]/g, "\\async function showStats(chatId, env, messageId) {") + "%";
+  const pattern = "%" + q + "%";
   const rows = await env.DB.prepare(`
     SELECT m.sender_name, m.text, m.caption, m.media_type, m.is_deleted,
       m.message_date, m.chat_id, m.message_id, c.title, c.username
     FROM messages m
     LEFT JOIN chats c
       ON c.business_connection_id=m.business_connection_id AND c.chat_id=m.chat_id
-    WHERE m.text LIKE ? ESCAPE '\\\\'
-       OR m.caption LIKE ? ESCAPE '\\\\'
-       OR m.sender_name LIKE ? ESCAPE '\\\\'
-       OR c.title LIKE ? ESCAPE '\\\\'
-       OR c.username LIKE ? ESCAPE '\\\\'
+    WHERE m.text LIKE ?
+       OR m.caption LIKE ?
+       OR m.sender_name LIKE ?
+       OR c.title LIKE ?
+       OR c.username LIKE ?
     ORDER BY m.message_date DESC
     LIMIT 10
   `).bind(pattern, pattern, pattern, pattern, pattern).all();
