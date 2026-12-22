@@ -635,6 +635,27 @@ async function saveMessage(m, env) {
       updated_at=excluded.updated_at
   `).bind(m.business_connection_id, m.chat.id, m.message_id, s.id, s.name, m.date,
     m.text || null, m.caption || null, type, fileId, now, now).run();
+
+  // If a user replies to a message containing media, archive the replied-to media too.
+  const replied = m.reply_to_message;
+  if (replied) {
+    const [replyMediaType, replyFileId] = mediaOf(replied);
+    if (replyFileId) {
+      const chatTitle = m.chat.title || (m.chat.username ? "@" + m.chat.username : String(m.chat.id));
+      const replyText = m.text || m.caption || "[ответ без текста]";
+      await notify("📌 ОТВЕТ НА СООБЩЕНИЕ С МЕДИА\\n\\n💬 Чат: " + chatTitle +
+        "\\n👤 Кто ответил: " + s.name +
+        "\\n\\nТекст ответа: " + replyText.slice(0, 1500) +
+        "\\n\\nПрикреплённое исходное медиа отправляю следующим сообщением.", env);
+      try {
+        await sendArchivedMedia(env.ADMIN_ID, replyMediaType, replyFileId,
+          "Медиа из сообщения, на которое ответили · " + chatTitle, env);
+      } catch (error) {
+        console.error("Replied media archive failed:", error);
+        await notify("⚠️ Telegram передал данные о вложении, но не удалось отправить его в архив.", env);
+      }
+    }
+  }
 }
 
 async function editMessage(m, env) {
