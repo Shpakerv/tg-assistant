@@ -556,6 +556,13 @@ async function showStats(chatId, env, messageId) {
 async function handleCallback(q, env) {
   const chatId = q.message?.chat?.id;
   const callbackData = q.data || "";
+  if (callbackData === "subscription:buy30") {
+    await tg("answerCallbackQuery", { callback_query_id: q.id }, env);
+    const userId = String(q.from?.id || "");
+    if (!chatId || String(chatId) !== userId) return;
+    await sendSubscriptionInvoice(chatId, userId, env);
+    return;
+  }
   if (callbackData.startsWith("lockedshow:")) {
     const parts = callbackData.split(":");
     const sourceChatId = parts[1];
@@ -651,10 +658,70 @@ async function gateBusinessUpdate(update, env) {
 }
 async function showSubscription(chatId, userId, env) {
   const status = await subscriptionStatus(userId, env);
+  const remainingMs = Math.max(0, status.until - Date.now());
+  const days = Math.floor(remainingMs / 86400000);
+  const hours = Math.floor((remainingMs % 86400000) / 3600000);
+  const minutes = Math.floor((remainingMs % 3600000) / 60000);
   const text = status.active
-    ? "✅ Доступ к TG Assistant активен.\nОкончание: " + new Date(status.until).toLocaleString("ru-RU", { timeZone: "UTC" }) + (Number(status.row.manual_until || 0) >= status.until ? "\nТип: выдан администратором" : "\nТип: пробный период")
-    : "⏳ Пробный период завершён. Для продолжения работы обратись к администратору TG Assistant.";
-  await notify(text, env, chatId);
+    ? "✅ Доступ к TG Assistant активен.\nОсталось: " + days + " дн. " + hours + " ч. " + minutes + " мин.\nОкончание: " + new Date(status.until).toLocaleString("ru-RU", { timeZone: "UTC" }) + (Number(status.row.manual_until || 0) >= status.until ? "\nТип: оплаченная/администраторская подписка" : "\nТип: пробный период")
+    : "⏳ Подписка не активна.\n\nОплати доступ, чтобы пользоваться всеми функциями TG Assistant.";
+  await tg("sendMessage", { chat_id: chatId, text,
+    reply_markup: { inline_keyboard: [[{ text: "⭐ Оплатить 30 дней — 129 Stars", callback_data: "subscription:buy30" }]] } }, env);
+}
+
+async function ensurePaymentsTable(env) {
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS subscription_payments (telegram_payment_charge_id TEXT PRIMARY KEY, telegram_user_id TEXT NOT NULL, provider_payment_charge_id TEXT, currency TEXT NOT NULL, total_amount INTEGER NOT NULL, payload TEXT NOT NULL, created_at INTEGER NOT NULL)").run();
+}
+
+async function sendSubscriptionInvoice(chatId, userId, env) {
+  const payload = "tgsa:30:" + userId + ":" + crypto.randomUUID();
+  await tg("sendInvoice", {
+    chat_id: chatId,
+    title: "TG Assistant — 30 дней",
+    description: "Доступ к архиву и уведомлениям об изменениях и удалениях сообщений на 30 дней.",
+    payload,
+    provider_token: "",
+    currency: "XTR",
+    prices: [{ label: "Подписка на 30 дней", amount: 129 }]
+  }, env);
+}
+
+async function handlePreCheckoutQuery(q, env) {
+  const parts = String(q.invoice_payload || "").split(":");
+  const valid = parts.length === 4 && parts[0] === "tgsa" && parts[1] === "30" &&
+    parts[2] === String(q.from?.id || "") && q.currency === "XTR" && Number(q.total_amount) === 129;
+  await tg("answerPreCheckoutQuery", {
+    pre_checkout_query_id: q.id,
+    ok: valid,
+    ...(valid ? {} : { error_message: "Счёт недействителен. Открой /subscription и создай новый." })
+  }, env);
+}
+
+async function handleSuccessfulPayment(message, env) {
+  const payment = message.successful_payment;
+  const userId = String(message.from?.id || "");
+  const parts = String(payment.invoice_payload || "").split(":");
+  if (parts.length !== 4 || parts[0] !== "tgsa" || parts[1] !== "30" ||
+      parts[2] !== userId || payment.currency !== "XTR" || Number(payment.total_amount) !== 129) {
+    console.error("Rejected unexpected subscription payment payload", payment.invoice_payload);
+    await notify("⚠️ Платёж получен, но данные счёта не совпали. Напиши администратору.", env, message.chat.id);
+    return;
+  }
+  await ensurePaymentsTable(env);
+  const now = Date.now();
+  const inserted = await env.DB.prepare("INSERT OR IGNORE INTO subscription_payments (telegram_payment_charge_id, telegram_user_id, provider_payment_charge_id, currency, total_amount, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .bind(payment.telegram_payment_charge_id, userId, payment.provider_payment_charge_id || null,
+      payment.currency, payment.total_amount, payment.invoice_payload, now).run();
+  if (Number(inserted.meta?.changes || 0) > 0) {
+    const current = await ensureSubscription(userId, env);
+    const until = Math.max(now, subscriptionUntil(current)) + 30 * 86400000;
+    await env.DB.prepare("UPDATE user_subscriptions SET manual_until=?, expired_notice_sent_at=NULL, updated_at=? WHERE telegram_user_id=?")
+      .bind(until, now, userId).run();
+    await notify("🎉 Оплата прошла успешно!\n\nПодписка TG Assistant активирована на 30 дней.\nОкончание: " +
+      new Date(until).toLocaleString("ru-RU", { timeZone: "UTC" }) + "\n\nПроверить статус: /subscription", env, message.chat.id);
+  } else {
+    await notify("✅ Этот платёж уже был учтён. Проверить подписку: /subscription", env, message.chat.id);
+  }
 }
 async function findUserByUsername(username, env) {
   const clean = String(username || "").trim().replace(/^@/, "").toLowerCase();
@@ -667,7 +734,7 @@ async function findUserByUsername(username, env) {
 async function handleSubscriptionCommand(message, env, command, args) {
   const chatId = message.chat.id;
   const userId = String(message.from.id);
-  if (command === "/subscription") {
+  if (command === "/subscription" || command === "/buy") {
     await showSubscription(chatId, userId, env);
     return true;
   }
@@ -739,9 +806,11 @@ async function handleSubscriptionCommand(message, env, command, args) {
 }
 
 async function handleUpdate(u, env) {
+  if (u.pre_checkout_query) return handlePreCheckoutQuery(u.pre_checkout_query, env);
   if (u.callback_query) return handleCallback(u.callback_query, env);
   if (u.message?.chat?.type === "private") {
     const message = u.message;
+    if (message.successful_payment) return handleSuccessfulPayment(message, env);
     const command = (message.text || "").trim().split(/\s+/)[0].split("@")[0];
     const args = (message.text || "").trim().split(/\s+/).slice(1);
     if (await handleSubscriptionCommand(message, env, command, args)) return;
