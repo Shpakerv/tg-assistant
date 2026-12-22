@@ -143,6 +143,7 @@ async function showConversation(chatId, targetChatId, env, messageId, offset = 0
   if (nav.length) keyboard.push(nav);
   keyboard.push([{ text: "🔎 Поиск в чате", callback_data: "chatsearchhelp:" + targetChatId },
     { text: "📅 По дате", callback_data: "chatdatehelp:" + targetChatId }]);
+  keyboard.push([{ text: "📄 Экспорт TXT", callback_data: "export:" + targetChatId }]);
   keyboard.push([{ text: "⬅️ К чатам", callback_data: "menu:chats" }]);
   const payload = {
     chat_id: chatId,
@@ -158,6 +159,52 @@ async function showConversation(chatId, targetChatId, env, messageId, offset = 0
   }
 }
 
+
+async function exportConversation(chatId, targetChatId, env) {
+  const rows = await env.DB.prepare(`
+    SELECT m.sender_name, m.text, m.caption, m.media_type, m.is_deleted, m.message_date,
+      m.message_id, c.title, c.username
+    FROM messages m
+    LEFT JOIN chats c ON c.business_connection_id=m.business_connection_id AND c.chat_id=m.chat_id
+    WHERE m.chat_id=?
+    ORDER BY m.message_date ASC
+    LIMIT 10000
+  `).bind(targetChatId).all();
+  const items = rows.results || [];
+  if (!items.length) return notify("В этом чате пока нет сохранённых сообщений.", env);
+  const title = items[0].title || (items[0].username ? "@" + items[0].username : String(targetChatId));
+  const lines = [
+    "TG Assistant — экспорт переписки",
+    "Чат: " + title,
+    "ID чата: " + targetChatId,
+    "Сообщений в файле: " + items.length,
+    "",
+    "========================================",
+    ""
+  ];
+  for (const m of items) {
+    const stamp = new Date(Number(m.message_date) * 1000).toLocaleString("ru-RU", { timeZone: "UTC" });
+    const content = m.text || m.caption || (m.media_type ? "[" + m.media_type + "]" : "[без текста]");
+    lines.push((m.is_deleted ? "[УДАЛЕНО] " : "") + stamp);
+    lines.push("Автор: " + (m.sender_name || "Неизвестен"));
+    lines.push("ID сообщения: " + m.message_id);
+    lines.push(content);
+    lines.push("----------------------------------------");
+    lines.push("");
+  }
+  const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/plain;charset=utf-8" });
+  const form = new FormData();
+  form.append("chat_id", String(chatId));
+  form.append("caption", "📄 Архив переписки: " + title + "\nСообщений: " + items.length +
+    (items.length === 10000 ? "\nДостигнут лимит одного экспорта — 10 000 сообщений." : ""));
+  form.append("document", blob, "chat-" + String(targetChatId).replace(/[^0-9-]/g, "") + ".txt");
+  const response = await fetch("https://api.telegram.org/bot" + env.BOT_TOKEN + "/sendDocument", {
+    method: "POST",
+    body: form
+  });
+  const result = await response.json();
+  if (!result.ok) throw new Error(result.description || "Не удалось отправить TXT-файл");
+}
 
 async function showMessageHistory(chatId, targetChatId, messageIdToFind, env, panelMessageId) {
   const current = await env.DB.prepare(`
@@ -271,6 +318,7 @@ async function handleCallback(q, env) {
     "🔎 Поиск внутри чата\\n\\nОтправь команду:\\n/chatsearch ID_ЧАТ слово или фраза\\nПример: /chatsearch -1001234567890 привет\\n\\nID чата можно посмотреть в списке переписок/архиве.", env);
   if (q.data.startsWith("chatdatehelp:")) return editPanel(chatId, messageId,
     "📅 Фильтр по дате\\n\\nОтправь команду:\\n/chatdate ID_ЧАТ ГГГГ-ММ-ДД\\nПример: /chatdate -1001234567890 2026-12-22\\n\\nПоказывает сообщения за указанную дату.", env);
+  if (q.data.startsWith("export:")) return exportConversation(chatId, q.data.slice(7), env);
   if (q.data.startsWith("chat:")) return showConversation(chatId, q.data.slice(5), env, messageId);
   if (q.data.startsWith("hist:")) {
     const parts = q.data.split(":");
