@@ -369,9 +369,10 @@ async function showConversation(chatId, targetChatId, env, messageId, offset = 0
     .bind(...binds).first();
   const rows = await env.DB.prepare(`
     SELECT m.chat_id, m.message_id, m.sender_name, m.text, m.caption, m.media_type,
-      m.is_deleted, m.message_date, c.title, c.username
+      m.is_deleted, m.message_date, c.title, c.username,
+      CASE WHEN EXISTS (SELECT 1 FROM message_versions v WHERE v.business_connection_id=m.business_connection_id AND v.chat_id=m.chat_id AND v.message_id=m.message_id) THEN 1 ELSE 0 END AS is_edited
     FROM messages m
-    LEFT JOIN chats c ON c.chat_id=m.chat_id
+    LEFT JOIN chats c ON c.business_connection_id=m.business_connection_id AND c.chat_id=m.chat_id
     WHERE ` + where + `
     ORDER BY m.message_date DESC LIMIT ? OFFSET ?
   `).bind(...binds, pageSize, offset).all();
@@ -381,7 +382,8 @@ async function showConversation(chatId, targetChatId, env, messageId, offset = 0
     const value = (m.text || m.caption || (m.media_type ? "[" + m.media_type + "]" : "[без текста]"))
       .replace(/\\s+/g, " ").slice(0, 160);
     const stamp = new Date(Number(m.message_date) * 1000).toLocaleString("ru-RU", { timeZone: "UTC" });
-    return (m.is_deleted ? "🗑 " : "") + (m.sender_name || "Неизвестен") + " · " + stamp +
+    return (m.is_deleted ? "🗑 УДАЛЕНО · " : (m.is_edited ? "✏️ ИЗМЕНЕНО · " : "")) +
+      (m.sender_name || "Неизвестен") + " · " + stamp +
       "\\n" + value + "\\nID: " + m.message_id;
   }).join("\\n\\n") : "Сообщений по этому запросу не найдено.";
   const keyboard = items.slice().reverse().slice(0, 8).map(m => [{
@@ -579,7 +581,9 @@ async function handleCallback(q, env) {
       await notify("Не удалось найти сохранённую копию этого сообщения.", env, chatId);
       return;
     }
-    await notify("🗑 Удалённое сообщение\n\n💬 Чат: " + (row.title || (row.username ? "@" + row.username : sourceChatId)) + "\n👤 Автор: " + (row.sender_name || "Неизвестен") + "\n\n📝 Содержимое:\n" + (row.text || row.caption || (row.media_type ? "[" + row.media_type + "]" : "Текстовая копия недоступна.")), env, chatId);
+    const editedVersion = !row.is_deleted && Boolean(await env.DB.prepare("SELECT 1 AS found FROM message_versions WHERE chat_id=? AND message_id=? LIMIT 1").bind(sourceChatId, sourceMessageId).first());
+    const eventLabel = row.is_deleted ? "🗑 Удалённое сообщение" : (editedVersion ? "✏️ Изменённое сообщение" : "📩 Сохранённое сообщение");
+    await notify(eventLabel + "\n\n💬 Чат: " + (row.title || (row.username ? "@" + row.username : sourceChatId)) + "\n👤 Автор: " + (row.sender_name || "Неизвестен") + "\n\n📝 Содержимое:\n" + (row.text || row.caption || (row.media_type ? "[" + row.media_type + "]" : "Текстовая копия недоступна.")), env, chatId);
     if (row.file_id && row.media_type) {
       try { await sendArchivedMedia(chatId, row.media_type, row.file_id, row.caption, env); }
       catch (error) { console.error("Locked message media resend failed:", error); }
@@ -856,7 +860,7 @@ async function saveMessage(m, env) {
     ON CONFLICT(business_connection_id, chat_id, message_id) DO UPDATE SET
       sender_id=excluded.sender_id, sender_name=excluded.sender_name, text=excluded.text,
       caption=excluded.caption, media_type=excluded.media_type, file_id=excluded.file_id,
-      updated_at=excluded.updated_at
+      is_deleted=0, updated_at=excluded.updated_at
   `).bind(m.business_connection_id, m.chat.id, m.message_id, s.id, s.name, m.date,
     m.text || null, m.caption || null, type, fileId, now, now).run();
 
