@@ -651,7 +651,7 @@ async function handleSubscriptionCommand(message, env, command, args) {
   if (command === "/grant") {
     const username = args[0], days = Number(args[1]);
     if (!username || !/^@?[a-zA-Z0-9_]{5,32}$/.test(username) || !Number.isInteger(days) || days < 1 || days > 3650) {
-      await notify("Формат: /grant @username ДНИ\\nНапример: /grant @example 30", env, chatId);
+      await notify("Формат: /grant @username ДНИ\nНапример: /grant @example 30", env, chatId);
       return true;
     }
     const user = await findUserByUsername(username, env);
@@ -697,7 +697,7 @@ async function handleSubscriptionCommand(message, env, command, args) {
       return true;
     }
     const status = await subscriptionStatus(String(user.telegram_user_id), env);
-    await notify("👤 Пользователь: @" + user.username + "\\nСтатус: " + (status.active ? "активна" : "не активна") + "\\nДоступ до: " + new Date(status.until).toLocaleString("ru-RU", { timeZone: "UTC" }), env, chatId);
+    await notify("👤 Пользователь: @" + user.username + "\nСтатус: " + (status.active ? "активна" : "не активна") + "\nДоступ до: " + new Date(status.until).toLocaleString("ru-RU", { timeZone: "UTC" }), env, chatId);
     return true;
   }
   return false;
