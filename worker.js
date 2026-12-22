@@ -997,8 +997,8 @@ async function adminTakeDays(chatId,id,days,env,messageId) {
   const now=Date.now();
   const sub=await ensureSubscription(id,env);
   if(Number(sub.permanent_access||0)===1) {
-    await tg("answerCallbackQuery",{callback_query_id:"",text:"У пользователя бессрочная подписка. Сначала отключи её."},env).catch(()=>{});
-    return showAdminUser(chatId,id,env,messageId);
+    await editPanel(chatId,messageId,"У пользователя бессрочная подписка. Сначала отключи её, чтобы списывать дни.",env);
+    return;
   }
   const current=Math.max(now,subscriptionUntil(sub));
   const until=Math.max(now,current-days*86400000);
