@@ -720,7 +720,7 @@ async function showWelcomeScreen(chatId,userId,env,messageId) {
     "После подтверждения Telegram начнёт передавать боту разрешённые сообщения и события.\n\n"+
     "Подпиской и реферальной программой можно управлять с помощью кнопок ниже.";
   const payload={chat_id:chatId,text,reply_markup:{inline_keyboard:[
-    [{text:"👤 Открыть профиль и автоматизацию чатов",url:"tg://settings/edit_profile"}],
+    [{text:"⚙️ Открыть настройки Telegram",url:"tg://settings"}],
     [{text:"👤 Личный кабинет",callback_data:"user:account"}],
     [{text:"👥 Рефералы",callback_data:"user:referrals"}],
     [{text:"🔄 Продлить подписку",callback_data:"subscription:renew"}]
