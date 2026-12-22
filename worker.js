@@ -763,6 +763,7 @@ async function isUserBlocked(id,env) {
 }
 async function showAdminPanel(chatId,env,messageId) {
   await ensureAdminTables(env);
+  await ensurePaymentsTable(env);
   const [u,a,b,r,p,d,m]=await Promise.all([
     env.DB.prepare("SELECT COUNT(*) n FROM bot_users").first(),
     env.DB.prepare("SELECT COUNT(*) n FROM user_subscriptions WHERE MAX(COALESCE(trial_until,0),COALESCE(manual_until,0))>?").bind(Date.now()).first(),
@@ -796,6 +797,7 @@ async function showAdminUsers(chatId,env,messageId,offset=0) {
 }
 async function showAdminUser(chatId,id,env,messageId) {
   await ensureAdminTables(env);
+  await ensurePaymentsTable(env);
   const u=await env.DB.prepare(`SELECT u.*,s.trial_until,s.manual_until,b.telegram_user_id blocked_id FROM bot_users u
     LEFT JOIN user_subscriptions s ON s.telegram_user_id=u.telegram_user_id
     LEFT JOIN blocked_users b ON b.telegram_user_id=u.telegram_user_id WHERE u.telegram_user_id=?`).bind(String(id)).first();
@@ -838,6 +840,7 @@ async function showAdminPayments(chatId,env,messageId,offset=0) {
   if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
 }
 async function showAdminStats(chatId,env,messageId) {
+  await ensurePaymentsTable(env);
   const [rev,users,day,month,active,expired]=await Promise.all([
     env.DB.prepare("SELECT COALESCE(SUM(total_amount),0) n FROM subscription_payments WHERE currency='XTR'").first(),
     env.DB.prepare("SELECT COUNT(*) n FROM bot_users").first(),
