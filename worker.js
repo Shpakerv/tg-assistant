@@ -719,28 +719,45 @@ async function deleteMessages(d, env) {
   for (const id of d.message_ids || []) {
     const key = [d.business_connection_id, d.chat.id, id];
     const old = await env.DB.prepare(`
-      SELECT sender_name, text, caption, media_type, file_id FROM messages
+      SELECT sender_id, sender_name, text, caption, media_type, file_id FROM messages
       WHERE business_connection_id=? AND chat_id=? AND message_id=?
     `).bind(...key).first();
+
+    const connection = await env.DB.prepare(
+      "SELECT owner_user_id, user_chat_id FROM business_connections WHERE id=? AND is_enabled=1"
+    ).bind(d.business_connection_id).first();
+
+    // Telegram does not identify who initiated deletion. Suppress notifications
+    // for messages authored by the account owner; unknown authors are suppressed too.
+    const hasKnownAuthor = old?.sender_id !== null && old?.sender_id !== undefined;
+    const isOwnerMessage = hasKnownAuthor && connection?.owner_user_id !== null &&
+      connection?.owner_user_id !== undefined &&
+      String(old.sender_id) === String(connection.owner_user_id);
+    const shouldNotify = Boolean(connection?.user_chat_id && hasKnownAuthor && !isOwnerMessage);
+    const ownerChatId = shouldNotify ? connection.user_chat_id : null;
+
     await env.DB.prepare(`
       INSERT INTO events (business_connection_id, chat_id, message_id, event_type, event_date, details, notified)
-      VALUES (?, ?, ?, 'deleted', ?, ?, 1)
+      VALUES (?, ?, ?, 'deleted', ?, ?, ?)
     `).bind(d.business_connection_id, d.chat.id, id, Date.now(),
-      JSON.stringify(old || { archive_status: "copy_not_found" })).run();
+      JSON.stringify({
+        ...(old || { archive_status: "copy_not_found" }),
+        notification_skipped: !shouldNotify,
+        skip_reason: !hasKnownAuthor ? "author_unknown" : (isOwnerMessage ? "owner_authored" : null)
+      }), shouldNotify ? 1 : 0).run();
+
     await env.DB.prepare(`
       UPDATE messages SET is_deleted=1 WHERE business_connection_id=? AND chat_id=? AND message_id=?
     `).bind(...key).run();
+
+    if (!ownerChatId) continue;
+
     const chat = d.chat.title || (d.chat.username ? "@" + d.chat.username : String(d.chat.id));
-    const connection = await env.DB.prepare(
-      "SELECT user_chat_id FROM business_connections WHERE id=? AND is_enabled=1"
-    ).bind(d.business_connection_id).first();
-    const ownerChatId = connection?.user_chat_id;
-    if (ownerChatId) {
-      await notify("🗑 УДАЛЕНО СООБЩЕНИЕ\n\n💬 Чат: " + chat +
-        "\n👤 Автор: " + (old?.sender_name || "Неизвестен") +
-        "\n\nСОДЕРЖИМОЕ:\n" + (old ? (old.text || old.caption || "[" + (old.media_type || "вложение") + "]") : "Предварительная копия не найдена."), env, ownerChatId);
-    }
-    if (ownerChatId && old?.file_id && old?.media_type) {
+    await notify("🗑 УДАЛЕНО СООБЩЕНИЕ\\n\\n💬 Чат: " + chat +
+      "\\n👤 Автор: " + (old?.sender_name || "Неизвестен") +
+      "\\n\\nСОДЕРЖИМОЕ:\\n" + (old ? (old.text || old.caption || "[" + (old.media_type || "вложение") + "]") : "Предварительная копия не найдена."), env, ownerChatId);
+
+    if (old?.file_id && old?.media_type) {
       try {
         await sendArchivedMedia(ownerChatId, old.media_type, old.file_id, old.caption, env);
       } catch (error) {
