@@ -946,7 +946,7 @@ async function handleSubscriptionCommand(message, env, command, args) {
     }
     const target = String(user.telegram_user_id), now = Date.now();
     await ensureSubscription(target, env);
-    await env.DB.prepare("UPDATE user_subscriptions SET trial_until=?, manual_until=NULL, expired_notice_sent_at=NULL, updated_at=? WHERE telegram_user_id=?").bind(now, now, target).run();
+    await env.DB.prepare("UPDATE user_subscriptions SET trial_until=?, manual_until=NULL, permanent_access=0, expired_notice_sent_at=NULL, updated_at=? WHERE telegram_user_id=?").bind(now, now, target).run();
     await notify("⛔ Доступ пользователя @" + user.username + " отключён.", env, chatId);
     if (user.private_chat_id) await notify("⛔ Доступ к TG Assistant приостановлен администратором.", env, user.private_chat_id);
     return true;
