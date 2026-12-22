@@ -36,7 +36,8 @@ async function notify(text, env) {
 function menuKeyboard() {
   return { inline_keyboard: [
     [{ text: "💬 Чаты", callback_data: "menu:chats" }, { text: "🕘 Последние сообщения", callback_data: "menu:recent" }],
-    [{ text: "📊 Статистика", callback_data: "menu:stats" }, { text: "ℹ️ Помощь", callback_data: "menu:help" }]
+    [{ text: "📊 Статистика", callback_data: "menu:stats" }, { text: "ℹ️ Помощь", callback_data: "menu:help" }],
+    [{ text: "🔎 Поиск по архиву", callback_data: "menu:search" }]
   ] };
 }
 
@@ -106,6 +107,38 @@ async function showRecent(chatId, env, messageId) {
   await editPanel(chatId, messageId, "🕘 Последние сообщения\\n\\n" + body, env);
 }
 
+async function searchArchive(chatId, query, env, messageId) {
+  const q = query.trim().slice(0, 100);
+  if (!q) return editPanel(chatId, messageId,
+    "🔎 Поиск по архиву\\n\\nИспользуй команду:\\n/search слово или фраза\\n\\nПоиск проверяет текст, подписи, имя автора и название/username чата.", env);
+  const pattern = "%" + q.replace(/[%_]/g, "\\async function showStats(chatId, env, messageId) {") + "%";
+  const rows = await env.DB.prepare(`
+    SELECT m.sender_name, m.text, m.caption, m.media_type, m.is_deleted,
+      m.message_date, m.chat_id, m.message_id, c.title, c.username
+    FROM messages m
+    LEFT JOIN chats c
+      ON c.business_connection_id=m.business_connection_id AND c.chat_id=m.chat_id
+    WHERE m.text LIKE ? ESCAPE '\\\\'
+       OR m.caption LIKE ? ESCAPE '\\\\'
+       OR m.sender_name LIKE ? ESCAPE '\\\\'
+       OR c.title LIKE ? ESCAPE '\\\\'
+       OR c.username LIKE ? ESCAPE '\\\\'
+    ORDER BY m.message_date DESC
+    LIMIT 10
+  `).bind(pattern, pattern, pattern, pattern, pattern).all();
+  const items = rows.results || [];
+  const body = items.length ? items.map((m, i) => {
+    const chat = m.title || (m.username ? "@" + m.username : m.chat_id);
+    const value = (m.text || m.caption || (m.media_type ? "[" + m.media_type + "]" : "[без текста]"))
+      .replace(/\\s+/g, " ").slice(0, 220);
+    const stamp = new Date(Number(m.message_date) * 1000).toLocaleString("ru-RU", { timeZone: "UTC" });
+    return (i + 1) + ". " + (m.is_deleted ? "🗑 " : "") + chat +
+      "\\n   " + (m.sender_name || "Неизвестен") + " · " + stamp +
+      "\\n   " + value + "\\n   ID сообщения: " + m.message_id;
+  }).join("\\n\\n") : "Совпадений не найдено.";
+  await editPanel(chatId, messageId, "🔎 Результаты поиска: «" + q + "»\\n\\n" + body, env);
+}
+
 async function showStats(chatId, env, messageId) {
   const [messages, versions, deletions, chats, connections] = await Promise.all([
     env.DB.prepare("SELECT COUNT(*) AS n FROM messages").first(),
@@ -134,6 +167,8 @@ async function handleCallback(q, env) {
   if (q.data === "menu:chats") return showChats(chatId, env, messageId);
   if (q.data === "menu:recent") return showRecent(chatId, env, messageId);
   if (q.data === "menu:stats") return showStats(chatId, env, messageId);
+  if (q.data === "menu:search") return editPanel(chatId, messageId,
+    "🔎 Поиск по архиву\\n\\nОтправь команду в чат с ботом:\\n/search слово или фраза\\n\\nИщу по тексту сообщений, подписям, имени автора и названию/username чата. Показываю до 10 совпадений.", env);
   if (q.data === "menu:help") return editPanel(chatId, messageId,
     "ℹ️ TG Assistant\\n\\nСохраняет доступные сообщения подключённых Business-чатов, фиксирует полученные события редактирования и удаления, хранит версии текста и отправляет уведомления.\\n\\nДоступность зависит от разрешений Telegram Business. Защищённые одноразовые медиа не обходятся. Используй архив законно и с соблюдением приватности участников.", env);
 }
@@ -141,12 +176,14 @@ async function handleCallback(q, env) {
 async function handleUpdate(u, env) {
   if (u.callback_query) return handleCallback(u.callback_query, env);
   if (u.message?.chat?.type === "private" && String(u.message.chat.id) === String(env.ADMIN_ID)) {
-    const command = (u.message.text || "").trim().split(/\\s+/)[0];
+    const messageText = (u.message.text || "").trim();
+    const command = messageText.split(" ")[0];
     if (command === "/start" || command === "/menu") await showMenu(u.message.chat.id, env);
     if (command === "/status") await notify("TG Assistant работает. D1 подключена.", env);
     if (command === "/help") await notify("Используй /menu для панели управления архивом. Бот сохраняет только доступные ему сообщения и события Telegram Business. Защищённые одноразовые медиа не обходятся.", env);
     if (command === "/chats") await showChats(u.message.chat.id, env, null);
     if (command === "/stats") await showStats(u.message.chat.id, env, null);
+    if (command === "/search") await searchArchive(u.message.chat.id, messageText.slice(command.length).trim(), env, null);
     return;
   }
   if (u.business_connection) {
