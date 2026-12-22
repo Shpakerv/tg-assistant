@@ -80,11 +80,87 @@ async function showChats(chatId, env, messageId) {
     LIMIT 10
   `).all();
   const items = rows.results || [];
-  const body = items.length
-    ? items.map((c, i) => (i + 1) + ". " + (c.title || (c.username ? "@" + c.username : c.chat_id)) +
-      "\\n   Сообщений в архиве: " + c.message_count).join("\\n")
-    : "Пока нет сохранённых чатов.";
-  await editPanel(chatId, messageId, "💬 Последние чаты\\n\\n" + body, env);
+  const keyboard = items.map(c => [{
+    text: (c.title || (c.username ? "@" + c.username : String(c.chat_id))).slice(0, 40) +
+      " · " + c.message_count + " сообщ.",
+    callback_data: "chat:" + c.chat_id
+  }]);
+  keyboard.push([{ text: "⬅️ В меню", callback_data: "menu:home" }]);
+  const payload = {
+    chat_id: chatId,
+    text: items.length ? "💬 Выбери чат, чтобы открыть переписку:" : "Пока нет сохранённых чатов.",
+    reply_markup: { inline_keyboard: keyboard }
+  };
+  if (messageId) {
+    payload.message_id = messageId;
+    await tg("editMessageText", payload, env);
+  } else {
+    await tg("sendMessage", payload, env);
+  }
+}
+
+async function showConversation(chatId, targetChatId, env, messageId) {
+  const rows = await env.DB.prepare(`
+    SELECT m.business_connection_id, m.chat_id, m.message_id, m.sender_name,
+      m.text, m.caption, m.media_type, m.is_deleted, m.message_date,
+      c.title, c.username
+    FROM messages m
+    LEFT JOIN chats c ON c.business_connection_id=m.business_connection_id AND c.chat_id=m.chat_id
+    WHERE m.chat_id=?
+    ORDER BY m.message_date DESC LIMIT 12
+  `).bind(targetChatId).all();
+  const items = (rows.results || []).reverse();
+  if (!items.length) return editPanel(chatId, messageId, "В этом чате пока нет сохранённых сообщений.", env);
+  const title = items[0].title || (items[0].username ? "@" + items[0].username : targetChatId);
+  const body = items.map(m => {
+    const value = (m.text || m.caption || (m.media_type ? "[" + m.media_type + "]" : "[без текста]"))
+      .replace(/\\s+/g, " ").slice(0, 180);
+    const stamp = new Date(Number(m.message_date) * 1000).toLocaleString("ru-RU", { timeZone: "UTC" });
+    return (m.is_deleted ? "🗑 " : "") + (m.sender_name || "Неизвестен") + " · " + stamp +
+      "\\n" + value + "\\nID: " + m.message_id;
+  }).join("\\n\\n");
+  const keyboard = items.slice(-8).reverse().map(m => [{
+    text: "🕘 История сообщения " + m.message_id,
+    callback_data: "hist:" + m.chat_id + ":" + m.message_id
+  }]);
+  keyboard.push([{ text: "⬅️ К чатам", callback_data: "menu:chats" }]);
+  const payload = {
+    chat_id: chatId,
+    text: ("💬 Переписка: " + title + "\\nПоследние 12 сообщений (по времени):\\n\\n" + body).slice(0, 3900),
+    reply_markup: { inline_keyboard: keyboard }
+  };
+  if (messageId) {
+    payload.message_id = messageId;
+    await tg("editMessageText", payload, env);
+  } else {
+    await tg("sendMessage", payload, env);
+  }
+}
+
+async function showMessageHistory(chatId, targetChatId, messageIdToFind, env, panelMessageId) {
+  const current = await env.DB.prepare(`
+    SELECT business_connection_id, sender_name, text, caption, media_type, is_deleted, message_date
+    FROM messages WHERE chat_id=? AND message_id=?
+    ORDER BY updated_at DESC LIMIT 1
+  `).bind(targetChatId, messageIdToFind).first();
+  const versions = await env.DB.prepare(`
+    SELECT text, caption, version_date FROM message_versions
+    WHERE chat_id=? AND message_id=? ORDER BY version_date ASC
+  `).bind(targetChatId, messageIdToFind).all();
+  const old = versions.results || [];
+  if (!current && !old.length) return editPanel(chatId, panelMessageId, "История этого сообщения не найдена.", env);
+  const lines = old.map((v, i) => {
+    const stamp = new Date(Number(v.version_date)).toLocaleString("ru-RU", { timeZone: "UTC" });
+    return (i + 1) + ". Предыдущая версия · " + stamp + "\\n" + (v.text || v.caption || "[медиа без текста]");
+  });
+  if (current) {
+    const stamp = new Date(Number(current.message_date) * 1000).toLocaleString("ru-RU", { timeZone: "UTC" });
+    lines.push("Текущая сохранённая версия · " + stamp + (current.is_deleted ? " · удалено" : "") +
+      "\\n" + (current.text || current.caption || (current.media_type ? "[" + current.media_type + "]" : "[без текста]")));
+  }
+  await editPanel(chatId, panelMessageId,
+    "🕘 История сообщения " + messageIdToFind + "\\nАвтор: " + (current?.sender_name || "неизвестен") +
+    "\\n\\n" + lines.join("\\n\\n"), env);
 }
 
 async function showRecent(chatId, env, messageId) {
@@ -165,6 +241,11 @@ async function handleCallback(q, env) {
   const messageId = q.message.message_id;
   if (q.data === "menu:home") return showMenu(chatId, env, messageId);
   if (q.data === "menu:chats") return showChats(chatId, env, messageId);
+  if (q.data.startsWith("chat:")) return showConversation(chatId, q.data.slice(5), env, messageId);
+  if (q.data.startsWith("hist:")) {
+    const parts = q.data.split(":");
+    return showMessageHistory(chatId, parts[1], parts[2], env, messageId);
+  }
   if (q.data === "menu:recent") return showRecent(chatId, env, messageId);
   if (q.data === "menu:stats") return showStats(chatId, env, messageId);
   if (q.data === "menu:search") return editPanel(chatId, messageId,
