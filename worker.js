@@ -55,10 +55,16 @@ async function showMenu(chatId, env, messageId) {
 }
 
 async function editPanel(chatId, messageId, text, env) {
-  await tg("editMessageText", {
-    chat_id: chatId, message_id: messageId, text: text.slice(0, 3900),
+  const payload = {
+    chat_id: chatId, text: text.slice(0, 3900),
     reply_markup: { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "menu:home" }]] }
-  }, env);
+  };
+  if (messageId) {
+    payload.message_id = messageId;
+    await tg("editMessageText", payload, env);
+  } else {
+    await tg("sendMessage", payload, env);
+  }
 }
 
 async function showChats(chatId, env, messageId) {
