@@ -782,11 +782,18 @@ async function handleUpdate(u, env) {
       `).bind(String(message.from.id), String(message.chat.id),
         message.from.username || null, message.from.first_name || null, now, now).run();
       const sub = await ensureSubscription(message.from.id, env);
-      const trialAvailable = Number(sub.trial_until || 0) > now;
+      const until = subscriptionUntil(sub);
+      const active = until > now;
+      const remainingMs = Math.max(0, until - now);
+      const days = Math.floor(remainingMs / 86400000);
+      const hours = Math.floor((remainingMs % 86400000) / 3600000);
+      const minutes = Math.floor((remainingMs % 3600000) / 60000);
+      const accessType = Number(sub.manual_until || 0) >= until ? "выдана администратором" : "пробный период";
       const welcomeText = "👋 Добро пожаловать в TG Assistant!\n\n" +
-        (trialAvailable
-          ? "🎁 Тебе доступно 3 дня бесплатного пользования.\nПробный период закончится: " +
-            new Date(sub.trial_until).toLocaleString("ru-RU", { timeZone: "UTC" }) + "\n\n"
+        (active
+          ? "✅ Подписка активна.\n⏳ Осталось: " + days + " дн. " + hours + " ч. " + minutes + " мин.\n" +
+            "Окончание: " + new Date(until).toLocaleString("ru-RU", { timeZone: "UTC" }) +
+            "\nТип: " + accessType + "\n\n"
           : "⏳ Твой пробный период завершён. Для продолжения работы обратись к администратору TG Assistant.\n\n") +
         "1. Открой настройки Telegram Business.\n2. Перейди в «Чат-боты» и выбери TG Assistant.\n3. Разреши доступ к нужным сообщениям.\n\nПроверить подписку: /subscription";
       await notify(welcomeText, env, message.chat.id);
