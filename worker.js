@@ -1,28 +1,8 @@
 export default {
   async fetch(request, env) {
-    const url = new URL(request.url);
-    if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/app" || url.pathname === "/app/")) {
-      if (!env.ASSETS) return new Response("Mini App assets are not configured", { status: 503 });
-      return env.ASSETS.fetch(new Request(new URL("/index.html", request.url).toString(), { method: "GET" }));
-    }
-    if (url.pathname.startsWith("/api/") && (request.method === "GET" || request.method === "POST")) {
-      try {
-        const user = await authorizeMiniApp(request, env);
-        const data = request.method === "POST"
-          ? await miniAppAction(url, request, env, user)
-          : await miniAppApi(url, env, user);
-        return Response.json({ ok: true, data }, { headers: { "Cache-Control": "no-store" } });
-      } catch (error) {
-        return Response.json({ ok: false, error: error.message || "Request failed" }, { status: error.status || 400 });
-      }
-    }
-    if (request.method === "GET") {
-      return Response.json({ ok: true, service: "TG Assistant", status: "running", app: "/app" });
-    }
+    if (request.method === "GET") return Response.json({ ok: true, service: "TG Assistant", status: "running" });
     if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
-    if (!env.WEBHOOK_SECRET || request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET) {
-      return new Response("Unauthorized", { status: 401 });
-    }
+    if (!env.WEBHOOK_SECRET || request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET) return new Response("Unauthorized", { status: 401 });
     try {
       await handleUpdate(await request.json(), env);
       return Response.json({ ok: true });
@@ -31,17 +11,7 @@ export default {
       return new Response("Internal error", { status: 500 });
     }
   }
-  ,
-  async scheduled(controller, env, ctx) {
-    try {
-      await createBackup(env);
-    } catch (error) {
-      console.error("Scheduled backup failed:", error);
-      await notify("⚠️ Автоматическая резервная копия не создана: " + (error.message || error), env);
-    }
-  }
 };
-
 
 async function hmacSha256(keyBytes, message) {
   const key = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -603,53 +573,9 @@ async function handleCallback(q, env) {
 }
 
 async function handleUpdate(u, env) {
-  if (u.callback_query) return handleCallback(u.callback_query, env);
   if (u.message?.chat?.type === "private" && String(u.message.chat.id) === String(env.ADMIN_ID)) {
-    const messageText = (u.message.text || "").trim();
-    const command = messageText.split(" ")[0];
-    if (command === "/start" || command === "/menu") await showMenu(u.message.chat.id, env);
-    if (command === "/status") await notify("TG Assistant работает. D1 подключена.", env);
-    if (command === "/restore") {
-      const confirmed = messageText === "/restore CONFIRM";
-      try {
-        await restoreBackupFromMessage(u.message, env, confirmed);
-      } catch (error) {
-        console.error("Restore failed:", error);
-        await notify("⚠️ Восстановление не выполнено: " + (error.message || error), env);
-      }
-    }
-    if (command === "/backup") {
-      try {
-        const result = await createBackup(env);
-        await notify("✅ Резервная копия отправлена.\\n" +
-          Object.entries(result.rows).map(([name, count]) => name + ": " + count).join("\\n") +
-          "\\nРазмер: " + result.sizeMb.toFixed(2) + " МБ", env);
-      } catch (error) {
-        console.error("Manual backup failed:", error);
-        await notify("⚠️ Ошибка резервного копирования: " + (error.message || error), env);
-      }
-    }
-    if (command === "/help") await notify("Используй /menu для панели управления архивом. Бот сохраняет только доступные ему сообщения и события Telegram Business. Защищённые одноразовые медиа не обходятся.", env);
-    if (command === "/chats") await showChats(u.message.chat.id, env, null);
-    if (command === "/stats") await showStats(u.message.chat.id, env, null);
-    if (command === "/search") await searchArchive(u.message.chat.id, messageText.slice(command.length).trim(), env, null);
-    if (command === "/chatsearch") {
-      const parts = messageText.split(" ");
-      const target = parts[1];
-      const term = parts.slice(2).join(" ").trim();
-      if (target && term) await showConversation(u.message.chat.id, target, env, null, 0, { type: "search", value: term });
-      else await notify("Формат: /chatsearch ID_ЧАТ слово или фраза", env);
-    }
-    if (command === "/chatdate") {
-      const parts = messageText.split(" ");
-      const target = parts[1];
-      const date = parts[2];
-      if (target && /^\\d{4}-\\d{2}-\\d{2}$/.test(date || "")) {
-        const start = Math.floor(Date.parse(date + "T00:00:00Z") / 1000);
-        const end = start + 86400;
-        await showConversation(u.message.chat.id, target, env, null, 0, { type: "date", start, end, label: date });
-      } else await notify("Формат: /chatdate ID_ЧАТ ГГГГ-ММ-ДД", env);
-    }
+    const command = (u.message.text || "").trim().split(/\s+/)[0];
+    if (command === "/start") await notify("👋 TG Assistant активен.\n\nЯ буду присылать сюда уведомления об изменённых и удалённых сообщениях из подключённых Telegram Business-чатов.\n\nАрхивирование работает в фоне.", env);
     return;
   }
   if (u.business_connection) {
@@ -717,18 +643,19 @@ async function editMessage(m, env) {
     SELECT text, caption, sender_name FROM messages
     WHERE business_connection_id=? AND chat_id=? AND message_id=?
   `).bind(...key).first();
-
   if (old && (old.text !== (m.text || null) || old.caption !== (m.caption || null))) {
     await env.DB.prepare(`
       INSERT INTO message_versions (business_connection_id, chat_id, message_id, text, caption, version_date)
       VALUES (?, ?, ?, ?, ?, ?)
     `).bind(...key, old.text, old.caption, Date.now()).run();
-
-    await notify(`✏️ Изменено сообщение\nЧат: ${m.chat.title || m.chat.username || m.chat.id}\nАвтор: ${old.sender_name || "неизвестен"}\n\nСтарая версия:\n${old.text || old.caption || "[медиа]"}\n\nНовая версия:\n${m.text || m.caption || "[медиа без текста]"}`, env);
+    const chat = m.chat.title || (m.chat.username ? "@" + m.chat.username : String(m.chat.id));
+    await notify("✏️ ИЗМЕНЕНО СООБЩЕНИЕ\n\n💬 Чат: " + chat +
+      "\n👤 Автор: " + (old.sender_name || "Неизвестен") +
+      "\n\nБЫЛО:\n" + (old.text || old.caption || "Медиа или сообщение без текста") +
+      "\n\nСТАЛО:\n" + (m.text || m.caption || "Медиа или сообщение без текста"), env);
   }
   await saveMessage(m, env);
 }
-
 async function deleteMessages(d, env) {
   for (const id of d.message_ids || []) {
     const key = [d.business_connection_id, d.chat.id, id];
@@ -736,21 +663,17 @@ async function deleteMessages(d, env) {
       SELECT sender_name, text, caption, media_type FROM messages
       WHERE business_connection_id=? AND chat_id=? AND message_id=?
     `).bind(...key).first();
-
     await env.DB.prepare(`
       INSERT INTO events (business_connection_id, chat_id, message_id, event_type, event_date, details, notified)
       VALUES (?, ?, ?, 'deleted', ?, ?, 1)
     `).bind(d.business_connection_id, d.chat.id, id, Date.now(),
       JSON.stringify(old || { archive_status: "copy_not_found" })).run();
-
     await env.DB.prepare(`
-      UPDATE messages SET is_deleted=1
-      WHERE business_connection_id=? AND chat_id=? AND message_id=?
+      UPDATE messages SET is_deleted=1 WHERE business_connection_id=? AND chat_id=? AND message_id=?
     `).bind(...key).run();
-
-    const chat = d.chat.title || d.chat.username || d.chat.id;
-    await notify(old
-      ? `🗑 Удалено сообщение\nЧат: ${chat}\nАвтор: ${old.sender_name || "неизвестен"}\n\nРанее сохранённая копия:\n${old.text || old.caption || `[${old.media_type || "вложение"}]`}`
-      : `🗑 Сообщение удалено\nЧат: ${chat}\nID: ${id}\nПредварительная копия не найдена.`, env);
+    const chat = d.chat.title || (d.chat.username ? "@" + d.chat.username : String(d.chat.id));
+    await notify("🗑 УДАЛЕНО СООБЩЕНИЕ\n\n💬 Чат: " + chat +
+      "\n👤 Автор: " + (old?.sender_name || "Неизвестен") +
+      "\n\nСОДЕРЖИМОЕ:\n" + (old ? (old.text || old.caption || "[" + (old.media_type || "вложение") + "]") : "Предварительная копия не найдена."), env);
   }
 }
