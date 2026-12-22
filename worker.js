@@ -266,10 +266,21 @@ async function tg(method, payload, env) {
   return j.result;
 }
 
-async function notify(text, env) {
-  if (env.ADMIN_ID) await tg("sendMessage", {
-    chat_id: env.ADMIN_ID, text: text.slice(0, 4000), disable_web_page_preview: true
+async function notify(text, env, chatId = env.ADMIN_ID) {
+  if (!chatId) return;
+  await tg("sendMessage", {
+    chat_id: chatId, text: text.slice(0, 4000), disable_web_page_preview: true
   }, env);
+}
+
+async function notifyBusiness(text, businessConnectionId, env) {
+  if (!businessConnectionId) return;
+  const connection = await env.DB.prepare(
+    "SELECT user_chat_id FROM business_connections WHERE id=? AND is_enabled=1"
+  ).bind(businessConnectionId).first();
+  if (connection?.user_chat_id) {
+    await notify(text, env, connection.user_chat_id);
+  }
 }
 
 function menuKeyboard() {
@@ -573,9 +584,24 @@ async function handleCallback(q, env) {
 }
 
 async function handleUpdate(u, env) {
-  if (u.message?.chat?.type === "private" && String(u.message.chat.id) === String(env.ADMIN_ID)) {
-    const command = (u.message.text || "").trim().split(/\s+/)[0];
-    if (command === "/start") await notify("👋 TG Assistant активен.\n\nЯ буду присылать сюда уведомления об изменённых и удалённых сообщениях из подключённых Telegram Business-чатов.\n\nАрхивирование работает в фоне.", env);
+  if (u.message?.chat?.type === "private") {
+    const message = u.message;
+    const command = (message.text || "").trim().split(/\s+/)[0];
+    if (command === "/start") {
+      const now = Date.now();
+      await env.DB.prepare(`
+        INSERT INTO bot_users (telegram_user_id, private_chat_id, username, first_name, is_active, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 1, ?, ?)
+        ON CONFLICT(telegram_user_id) DO UPDATE SET
+          private_chat_id=excluded.private_chat_id,
+          username=excluded.username,
+          first_name=excluded.first_name,
+          is_active=1,
+          updated_at=excluded.updated_at
+      `).bind(String(message.from.id), String(message.chat.id),
+        message.from.username || null, message.from.first_name || null, now, now).run();
+      await notify("👋 Добро пожаловать в TG Assistant!\n\n1. Открой настройки Telegram Business.\n2. Перейди в «Чат-боты» и выбери TG Assistant.\n3. Разреши доступ к нужным сообщениям.\n\nПосле подключения я буду отправлять уведомления об изменениях и удалениях сообщений только тебе.", env, message.chat.id);
+    }
     return;
   }
   if (u.business_connection) {
@@ -588,7 +614,17 @@ async function handleUpdate(u, env) {
       rights_json=excluded.rights_json, updated_at=excluded.updated_at
     `).bind(c.id, c.user.id, c.user_chat_id, c.is_enabled ? 1 : 0,
       JSON.stringify(c.rights || {}), Date.now()).run();
-    if (!c.is_enabled) await notify("Business-подключение отключено.", env);
+    const now = Date.now();
+    await env.DB.prepare(`
+      INSERT INTO bot_users (telegram_user_id, private_chat_id, is_active, created_at, updated_at)
+      VALUES (?, ?, 1, ?, ?)
+      ON CONFLICT(telegram_user_id) DO UPDATE SET
+        private_chat_id=excluded.private_chat_id,
+        is_active=1,
+        updated_at=excluded.updated_at
+    `).bind(String(c.user.id), String(c.user_chat_id), now, now).run();
+    if (!c.is_enabled) await notify("🔌 Telegram Business отключён от TG Assistant.", env, c.user_chat_id);
+    else await notify("✅ Telegram Business успешно подключён!\n\nТеперь уведомления об изменённых и удалённых сообщениях будут приходить сюда.", env, c.user_chat_id);
     return;
   }
   if (u.business_message) return saveMessage(u.business_message, env);
@@ -650,10 +686,10 @@ async function editMessage(m, env) {
       VALUES (?, ?, ?, ?, ?, ?)
     `).bind(...key, old.text, old.caption, Date.now()).run();
     const chat = m.chat.title || (m.chat.username ? "@" + m.chat.username : String(m.chat.id));
-    await notify("✏️ ИЗМЕНЕНО СООБЩЕНИЕ\n\n💬 Чат: " + chat +
+    await notifyBusiness("✏️ ИЗМЕНЕНО СООБЩЕНИЕ\n\n💬 Чат: " + chat +
       "\n👤 Автор: " + (old.sender_name || "Неизвестен") +
       "\n\nБЫЛО:\n" + (old.text || old.caption || "Медиа или сообщение без текста") +
-      "\n\nСТАЛО:\n" + (m.text || m.caption || "Медиа или сообщение без текста"), env);
+      "\n\nСТАЛО:\n" + (m.text || m.caption || "Медиа или сообщение без текста"), m.business_connection_id, env);
   }
   await saveMessage(m, env);
 }
@@ -695,15 +731,19 @@ async function deleteMessages(d, env) {
       UPDATE messages SET is_deleted=1 WHERE business_connection_id=? AND chat_id=? AND message_id=?
     `).bind(...key).run();
     const chat = d.chat.title || (d.chat.username ? "@" + d.chat.username : String(d.chat.id));
+    const connection = await env.DB.prepare(
+      "SELECT user_chat_id FROM business_connections WHERE id=? AND is_enabled=1"
+    ).bind(d.business_connection_id).first();
+    const ownerChatId = connection?.user_chat_id;
     await notify("🗑 УДАЛЕНО СООБЩЕНИЕ\n\n💬 Чат: " + chat +
       "\n👤 Автор: " + (old?.sender_name || "Неизвестен") +
-      "\n\nСОДЕРЖИМОЕ:\n" + (old ? (old.text || old.caption || "[" + (old.media_type || "вложение") + "]") : "Предварительная копия не найдена."), env);
-    if (old?.file_id && old?.media_type) {
+      "\n\nСОДЕРЖИМОЕ:\n" + (old ? (old.text || old.caption || "[" + (old.media_type || "вложение") + "]") : "Предварительная копия не найдена."), env, ownerChatId);
+    if (ownerChatId && old?.file_id && old?.media_type) {
       try {
-        await sendArchivedMedia(env.ADMIN_ID, old.media_type, old.file_id, old.caption, env);
+        await sendArchivedMedia(ownerChatId, old.media_type, old.file_id, old.caption, env);
       } catch (error) {
         console.error("Archived media delivery failed:", error);
-        await notify("⚠️ Медиафайл был сохранён, но Telegram не смог повторно отправить его. Возможно, файл недоступен или срок его хранения истёк.", env);
+        await notify("⚠️ Медиафайл сохранён, но Telegram не смог повторно отправить его. Возможно, файл недоступен или срок его хранения истёк.", env, ownerChatId);
       }
     }
   }
