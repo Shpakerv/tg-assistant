@@ -635,6 +635,7 @@ async function handleCallback(q, env) {
   if (q.data === "admin:stats") return showAdminStats(chatId,env,messageId);
   if (q.data.startsWith("admin:user:")) return showAdminUser(chatId,q.data.split(":")[2],env,messageId);
   if (q.data.startsWith("admin:grant:")) {const p=q.data.split(":");return adminGrantDays(chatId,p[2],Number(p[3]),env,messageId);}
+  if (q.data.startsWith("admin:take:")) {const p=q.data.split(":");return adminTakeDays(chatId,p[2],Number(p[3]),env,messageId);}
   if (q.data.startsWith("admin:permanent:")) {const p=q.data.split(":");return adminSetPermanent(chatId,p[2],p[3]==="on",env,messageId);}
   if (q.data.startsWith("admin:block:")) return setUserBlocked(chatId,q.data.split(":")[2],true,env,messageId);
   if (q.data.startsWith("admin:unblock:")) return setUserBlocked(chatId,q.data.split(":")[2],false,env,messageId);
@@ -951,6 +952,7 @@ async function showAdminUser(chatId,id,env,messageId) {
   const text="👤 ПОЛЬЗОВАТЕЛЬ\n\n"+(name||"Без имени")+"\nID: "+id+"\nРегистрация: "+new Date(Number(u.created_at||0)).toLocaleString("ru-RU",{timeZone:"UTC"})+"\nПодписка: "+(permanent?"♾ бессрочная":until>Date.now()?"✅ активна":"⌛ завершена")+"\nДоступ до: "+(permanent?"без ограничений":until?new Date(until).toLocaleString("ru-RU",{timeZone:"UTC"}):"не выдавался")+"\nОплачено: "+(pay?.amount||0)+" Stars · платежей: "+(pay?.n||0)+"\nБлокировка: "+(u.blocked_id?"⛔ да":"нет");
   const kb=[
     [{text:"+7 дней",callback_data:"admin:grant:"+id+":7"},{text:"+15 дней",callback_data:"admin:grant:"+id+":15"},{text:"+30 дней",callback_data:"admin:grant:"+id+":30"}],
+    [{text:"−7 дней",callback_data:"admin:take:"+id+":7"},{text:"−15 дней",callback_data:"admin:take:"+id+":15"},{text:"−30 дней",callback_data:"admin:take:"+id+":30"}],
     [{text:permanent?"♻️ Снять бессрочную подписку":"♾ Выдать бессрочную подписку",callback_data:"admin:permanent:"+id+":"+(permanent?"off":"on")}],
     [u.blocked_id?{text:"🔓 Разблокировать",callback_data:"admin:unblock:"+id}:{text:"⛔ Заблокировать",callback_data:"admin:block:"+id}],
     [{text:"⬅️ К пользователям",callback_data:"admin:users:0"}]
@@ -986,6 +988,25 @@ async function adminGrantDays(chatId,id,days,env,messageId) {
   const now=Date.now(),s=await ensureSubscription(id,env),until=Math.max(now,subscriptionUntil(s))+days*86400000;
   await env.DB.prepare("UPDATE user_subscriptions SET manual_until=?,expired_notice_sent_at=NULL,updated_at=? WHERE telegram_user_id=?").bind(until,now,String(id)).run();
   if(u.private_chat_id)await notify("🎁 Тебе выдано "+days+" дополнительных дней TG Assistant.\nДоступ до: "+new Date(until).toLocaleString("ru-RU",{timeZone:"UTC"}),env,u.private_chat_id);
+  await showAdminUser(chatId,id,env,messageId);
+}
+async function adminTakeDays(chatId,id,days,env,messageId) {
+  if (![7,15,30].includes(days)) return showAdminUser(chatId,id,env,messageId);
+  const u=await env.DB.prepare("SELECT private_chat_id FROM bot_users WHERE telegram_user_id=?").bind(String(id)).first();
+  if(!u)return editPanel(chatId,messageId,"Пользователь не найден.",env);
+  const now=Date.now();
+  const sub=await ensureSubscription(id,env);
+  if(Number(sub.permanent_access||0)===1) {
+    await tg("answerCallbackQuery",{callback_query_id:"",text:"У пользователя бессрочная подписка. Сначала отключи её."},env).catch(()=>{});
+    return showAdminUser(chatId,id,env,messageId);
+  }
+  const current=Math.max(now,subscriptionUntil(sub));
+  const until=Math.max(now,current-days*86400000);
+  await env.DB.prepare("UPDATE user_subscriptions SET manual_until=?,trial_until=MIN(COALESCE(trial_until,?),?),expired_notice_sent_at=NULL,reminder_3d_sent_at=NULL,reminder_1d_sent_at=NULL,updated_at=? WHERE telegram_user_id=?")
+    .bind(until,until,until,now,String(id)).run();
+  const removed=Math.max(0,Math.ceil((current-until)/86400000));
+  if(u.private_chat_id) await notify("ℹ️ Администратор изменил срок подписки TG Assistant.\nСписано: "+removed+" дн.\nДоступ до: "+new Date(until).toLocaleString("ru-RU",{timeZone:"UTC"})+(until<=now?"\n\nПодписка завершена.":""),
+    env,u.private_chat_id);
   await showAdminUser(chatId,id,env,messageId);
 }
 async function showAdminPayments(chatId,env,messageId,offset=0) {
