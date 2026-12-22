@@ -615,7 +615,7 @@ async function handleCallback(q, env) {
   if (q.data.startsWith("admin:payments:")) return showAdminPayments(chatId,env,messageId,Number(q.data.split(":")[2])||0);
   if (q.data === "admin:stats") return showAdminStats(chatId,env,messageId);
   if (q.data.startsWith("admin:user:")) return showAdminUser(chatId,q.data.split(":")[2],env,messageId);
-  if (q.data.startsWith("admin:grant:")) {const p=q.data.split(":");return adminGrantDays(chatId,p[2],Number(p[3]),env,messageId);}
+  if (q.data.startsWith("admin:grant:")) {const p=q.data.split(":");return adminGrantDays(chatId,p[2],Number(p[3]),env,messageId);}\n  if (q.data.startsWith("admin:permanent:")) {const p=q.data.split(":");return adminSetPermanent(chatId,p[2],p[3]==="on",env,messageId);}
   if (q.data.startsWith("admin:block:")) return setUserBlocked(chatId,q.data.split(":")[2],true,env,messageId);
   if (q.data.startsWith("admin:unblock:")) return setUserBlocked(chatId,q.data.split(":")[2],false,env,messageId);
   if (q.data === "menu:home") return showMenu(chatId, env, messageId);
@@ -645,8 +645,16 @@ async function handleCallback(q, env) {
 
 const TRIAL_MS = 3 * 24 * 60 * 60 * 1000;
 
+async function ensurePermanentAccessColumn(env) {
+  const cols=await env.DB.prepare("PRAGMA table_info(user_subscriptions)").all();
+  if(!(cols.results||[]).some(c=>c.name==="permanent_access")) {
+    try { await env.DB.prepare("ALTER TABLE user_subscriptions ADD COLUMN permanent_access INTEGER NOT NULL DEFAULT 0").run(); }
+    catch(e) { const check=await env.DB.prepare("PRAGMA table_info(user_subscriptions)").all(); if(!(check.results||[]).some(c=>c.name==="permanent_access")) throw e; }
+  }
+}
 async function ensureSubscription(userId, env) {
   const now = Date.now();
+  await ensurePermanentAccessColumn(env);
   await env.DB.prepare("INSERT OR IGNORE INTO user_subscriptions (telegram_user_id, trial_started_at, trial_until, manual_until, created_at, updated_at) VALUES (?, ?, ?, NULL, ?, ?)")
     .bind(String(userId), now, now + TRIAL_MS, now, now).run();
   return env.DB.prepare("SELECT * FROM user_subscriptions WHERE telegram_user_id=?").bind(String(userId)).first();
@@ -655,9 +663,8 @@ function subscriptionUntil(row) {
   return Math.max(Number(row?.trial_until || 0), Number(row?.manual_until || 0));
 }
 async function subscriptionStatus(userId, env) {
-  const row = await ensureSubscription(userId, env);
-  const until = subscriptionUntil(row);
-  return { row, until, active: until > Date.now() };
+  const row=await ensureSubscription(userId,env), until=subscriptionUntil(row), permanent=Number(row?.permanent_access||0)===1;
+  return {row,until,permanent,active:permanent||until>Date.now()};
 }
 async function gateBusinessUpdate(update, env) {
   const connectionId = update.business_message?.business_connection_id || update.edited_business_message?.business_connection_id || update.deleted_business_messages?.business_connection_id;
@@ -679,7 +686,7 @@ async function showSubscription(chatId, userId, env) {
   const hours = Math.floor((remainingMs % 86400000) / 3600000);
   const minutes = Math.floor((remainingMs % 3600000) / 60000);
   const text = status.active
-    ? "✅ Доступ к TG Assistant активен.\nОсталось: " + days + " дн. " + hours + " ч. " + minutes + " мин.\nОкончание: " + new Date(status.until).toLocaleString("ru-RU", { timeZone: "UTC" }) + (Number(status.row.manual_until || 0) >= status.until ? "\nТип: оплаченная/администраторская подписка" : "\nТип: пробный период")
+    ? (status.permanent ? "♾ Бессрочная подписка TG Assistant активна.\nСрок действия: без ограничений." : "✅ Доступ к TG Assistant активен.\nОсталось: " + days + " дн. " + hours + " ч. " + minutes + " мин.\nОкончание: " + new Date(status.until).toLocaleString("ru-RU", { timeZone: "UTC" }) + (Number(status.row.manual_until || 0) >= status.until ? "\nТип: оплаченная/администраторская подписка" : "\nТип: пробный период"))
     : "⏳ Подписка не активна.\n\nОплати доступ, чтобы пользоваться всеми функциями TG Assistant.";
   await tg("sendMessage", { chat_id: chatId, text,
     reply_markup: { inline_keyboard: [
@@ -770,9 +777,9 @@ async function isUserBlocked(id,env) {
 async function showAdminPanel(chatId,env,messageId) {
   await ensureAdminTables(env);
   await ensurePaymentsTable(env);
-  const [u,a,b,r,p,d,m]=await Promise.all([
+  await ensurePermanentAccessColumn(env);\n  const [u,a,b,r,p,d,m]=await Promise.all([
     env.DB.prepare("SELECT COUNT(*) n FROM bot_users").first(),
-    env.DB.prepare("SELECT COUNT(*) n FROM user_subscriptions WHERE MAX(COALESCE(trial_until,0),COALESCE(manual_until,0))>?").bind(Date.now()).first(),
+    env.DB.prepare("SELECT COUNT(*) n FROM user_subscriptions WHERE permanent_access=1 OR MAX(COALESCE(trial_until,0),COALESCE(manual_until,0))>?").bind(Date.now()).first(),
     env.DB.prepare("SELECT COUNT(*) n FROM blocked_users").first(),
     env.DB.prepare("SELECT COALESCE(SUM(total_amount),0) n FROM subscription_payments WHERE currency='XTR'").first(),
     env.DB.prepare("SELECT COUNT(*) n FROM subscription_payments").first(),
@@ -789,13 +796,13 @@ async function showAdminPanel(chatId,env,messageId) {
   if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
 }
 async function showAdminUsers(chatId,env,messageId,offset=0) {
-  await ensureAdminTables(env); const limit=8;
+  await ensureAdminTables(env); await ensurePermanentAccessColumn(env); const limit=8;
   const total=await env.DB.prepare("SELECT COUNT(*) n FROM bot_users").first();
-  const r=await env.DB.prepare(`SELECT u.telegram_user_id,u.username,u.first_name,MAX(COALESCE(s.trial_until,0),COALESCE(s.manual_until,0)) access_until,b.telegram_user_id blocked_id
+  const r=await env.DB.prepare(`SELECT u.telegram_user_id,u.username,u.first_name,MAX(COALESCE(s.trial_until,0),COALESCE(s.manual_until,0)) access_until,COALESCE(s.permanent_access,0) permanent_access,b.telegram_user_id blocked_id
     FROM bot_users u LEFT JOIN user_subscriptions s ON s.telegram_user_id=u.telegram_user_id
     LEFT JOIN blocked_users b ON b.telegram_user_id=u.telegram_user_id
     ORDER BY u.created_at DESC LIMIT ? OFFSET ?`).bind(limit,offset).all();
-  const items=r.results||[], kb=items.map(x=>[{text:(x.blocked_id?"⛔ ":Number(x.access_until)>Date.now()?"✅ ":"⌛ ")+(x.first_name||x.username||x.telegram_user_id).toString().slice(0,30)+(x.username?" · @"+x.username:""),callback_data:"admin:user:"+x.telegram_user_id}]);
+  const items=r.results||[], kb=items.map(x=>[{text:(x.blocked_id?"⛔ ":Number(x.permanent_access)===1?"♾ ":Number(x.access_until)>Date.now()?"✅ ":"⌛ ")+(x.first_name||x.username||x.telegram_user_id).toString().slice(0,30)+(x.username?" · @"+x.username:""),callback_data:"admin:user:"+x.telegram_user_id}]);
   const nav=[];if(offset>0)nav.push({text:"⬅️",callback_data:"admin:users:"+Math.max(0,offset-limit)});if(offset+limit<Number(total?.n||0))nav.push({text:"➡️",callback_data:"admin:users:"+(offset+limit)});if(nav.length)kb.push(nav);
   kb.push([{text:"⬅️ Админ-панель",callback_data:"menu:admin"}]);
   const payload={chat_id:chatId,text:"👥 ПОЛЬЗОВАТЕЛИ · "+(offset+1)+"–"+Math.min(offset+items.length,Number(total?.n||0))+" из "+(total?.n||0)+"\nВыбери пользователя:",reply_markup:{inline_keyboard:kb}};
@@ -804,21 +811,34 @@ async function showAdminUsers(chatId,env,messageId,offset=0) {
 async function showAdminUser(chatId,id,env,messageId) {
   await ensureAdminTables(env);
   await ensurePaymentsTable(env);
-  const u=await env.DB.prepare(`SELECT u.*,s.trial_until,s.manual_until,b.telegram_user_id blocked_id FROM bot_users u
+  const u=await env.DB.prepare(`SELECT u.*,s.trial_until,s.manual_until,s.permanent_access,b.telegram_user_id blocked_id FROM bot_users u
     LEFT JOIN user_subscriptions s ON s.telegram_user_id=u.telegram_user_id
     LEFT JOIN blocked_users b ON b.telegram_user_id=u.telegram_user_id WHERE u.telegram_user_id=?`).bind(String(id)).first();
   if(!u)return editPanel(chatId,messageId,"Пользователь не найден.",env);
-  const until=Math.max(Number(u.trial_until||0),Number(u.manual_until||0));
+  const until=Math.max(Number(u.trial_until||0),Number(u.manual_until||0));\n  const permanent=Number(u.permanent_access||0)===1;
   const pay=await env.DB.prepare("SELECT COUNT(*) n,COALESCE(SUM(total_amount),0) amount FROM subscription_payments WHERE telegram_user_id=? AND currency='XTR'").bind(String(id)).first();
   const name=[u.first_name,u.username?"@"+u.username:""].filter(Boolean).join(" ");
-  const text="👤 ПОЛЬЗОВАТЕЛЬ\n\n"+(name||"Без имени")+"\nID: "+id+"\nРегистрация: "+new Date(Number(u.created_at||0)).toLocaleString("ru-RU",{timeZone:"UTC"})+"\nПодписка: "+(until>Date.now()?"✅ активна":"⌛ завершена")+"\nДоступ до: "+(until?new Date(until).toLocaleString("ru-RU",{timeZone:"UTC"}):"не выдавался")+"\nОплачено: "+(pay?.amount||0)+" Stars · платежей: "+(pay?.n||0)+"\nБлокировка: "+(u.blocked_id?"⛔ да":"нет");
+  const text="👤 ПОЛЬЗОВАТЕЛЬ\n\n"+(name||"Без имени")+"\nID: "+id+"\nРегистрация: "+new Date(Number(u.created_at||0)).toLocaleString("ru-RU",{timeZone:"UTC"})+"\nПодписка: "+(permanent?"♾ бессрочная":until>Date.now()?"✅ активна":"⌛ завершена")+"\nДоступ до: "+(permanent?"без ограничений":until?new Date(until).toLocaleString("ru-RU",{timeZone:"UTC"}):"не выдавался")+"\nОплачено: "+(pay?.amount||0)+" Stars · платежей: "+(pay?.n||0)+"\nБлокировка: "+(u.blocked_id?"⛔ да":"нет");
   const kb=[
     [{text:"+7 дней",callback_data:"admin:grant:"+id+":7"},{text:"+15 дней",callback_data:"admin:grant:"+id+":15"},{text:"+30 дней",callback_data:"admin:grant:"+id+":30"}],
-    [u.blocked_id?{text:"🔓 Разблокировать",callback_data:"admin:unblock:"+id}:{text:"⛔ Заблокировать",callback_data:"admin:block:"+id}],
+    [{text:permanent?"♻️ Снять бессрочную подписку":"♾ Выдать бессрочную подписку",callback_data:"admin:permanent:"+id+":"+(permanent?"off":"on")}],\n    [u.blocked_id?{text:"🔓 Разблокировать",callback_data:"admin:unblock:"+id}:{text:"⛔ Заблокировать",callback_data:"admin:block:"+id}],
     [{text:"⬅️ К пользователям",callback_data:"admin:users:0"}]
   ];
   const payload={chat_id:chatId,text,reply_markup:{inline_keyboard:kb}};
   if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
+}
+async function adminSetPermanent(chatId,id,enabled,env,messageId) {
+  const u=await env.DB.prepare("SELECT private_chat_id FROM bot_users WHERE telegram_user_id=?").bind(String(id)).first();
+  if(!u)return editPanel(chatId,messageId,"Пользователь не найден.",env);
+  const now=Date.now(); await ensureSubscription(id,env);
+  if(enabled) {
+    await env.DB.prepare("UPDATE user_subscriptions SET permanent_access=1,expired_notice_sent_at=NULL,updated_at=? WHERE telegram_user_id=?").bind(now,String(id)).run();
+    if(u.private_chat_id)await notify("♾ Тебе выдана бессрочная подписка TG Assistant. Доступ действует без ограничения срока.",env,u.private_chat_id);
+  } else {
+    await env.DB.prepare("UPDATE user_subscriptions SET permanent_access=0,trial_until=?,manual_until=?,expired_notice_sent_at=NULL,updated_at=? WHERE telegram_user_id=?").bind(now,now,now,String(id)).run();
+    if(u.private_chat_id)await notify("ℹ️ Бессрочная подписка TG Assistant отозвана администратором.",env,u.private_chat_id);
+  }
+  await showAdminUser(chatId,id,env,messageId);
 }
 async function setUserBlocked(chatId,id,blocked,env,messageId) {
   await ensureAdminTables(env);
@@ -996,17 +1016,17 @@ async function handleUpdate(u, env) {
         message.from.username || null, message.from.first_name || null, now, now).run();
       const sub = await ensureSubscription(message.from.id, env);
       const until = subscriptionUntil(sub);
-      const active = until > now;
+      const permanent = Number(sub.permanent_access || 0) === 1;\n      const active = permanent || until > now;
       const remainingMs = Math.max(0, until - now);
       const days = Math.floor(remainingMs / 86400000);
       const hours = Math.floor((remainingMs % 86400000) / 3600000);
       const minutes = Math.floor((remainingMs % 3600000) / 60000);
-      const accessType = Number(sub.manual_until || 0) >= until ? "выдана администратором" : "пробный период";
+      const accessType = permanent ? "бессрочная подписка" : Number(sub.manual_until || 0) >= until ? "выдана администратором" : "пробный период";
       const welcomeText = "👋 Добро пожаловать в TG Assistant!\n\n" +
         (active
-          ? "✅ Подписка активна.\n⏳ Осталось: " + days + " дн. " + hours + " ч. " + minutes + " мин.\n" +
+          ? (permanent ? "♾ Бессрочная подписка активна.\nСрок действия: без ограничений.\n\n" : "✅ Подписка активна.\n⏳ Осталось: " + days + " дн. " + hours + " ч. " + minutes + " мин.\n" +
             "Окончание: " + new Date(until).toLocaleString("ru-RU", { timeZone: "UTC" }) +
-            "\nТип: " + accessType + "\n\n"
+            "\nТип: " + accessType + "\n\n")
           : "⏳ Твой пробный период завершён. Для продолжения работы обратись к администратору TG Assistant.\n\n") +
         "1. Открой настройки Telegram Business.\n2. Перейди в «Чат-боты» и выбери TG Assistant.\n3. Разреши доступ к нужным сообщениям.\n\nПроверить подписку: /subscription";
       await notify(welcomeText, env, message.chat.id);
