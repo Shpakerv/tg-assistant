@@ -748,7 +748,7 @@ async function handleSaveReply(m, env) {
 async function editMessage(m, env) {
   const key = [m.business_connection_id, m.chat.id, m.message_id];
   const old = await env.DB.prepare(`
-    SELECT text, caption, sender_name FROM messages
+    SELECT sender_id, text, caption, sender_name FROM messages
     WHERE business_connection_id=? AND chat_id=? AND message_id=?
   `).bind(...key).first();
   if (old && (old.text !== (m.text || null) || old.caption !== (m.caption || null))) {
@@ -756,11 +756,23 @@ async function editMessage(m, env) {
       INSERT INTO message_versions (business_connection_id, chat_id, message_id, text, caption, version_date)
       VALUES (?, ?, ?, ?, ?, ?)
     `).bind(...key, old.text, old.caption, Date.now()).run();
-    const chat = m.chat.title || (m.chat.username ? "@" + m.chat.username : String(m.chat.id));
-    await notifyBusiness("✏️ ИЗМЕНЕНО СООБЩЕНИЕ\n\n💬 Чат: " + chat +
-      "\n👤 Автор: " + (old.sender_name || "Неизвестен") +
-      "\n\nБЫЛО:\n" + (old.text || old.caption || "Медиа или сообщение без текста") +
-      "\n\nСТАЛО:\n" + (m.text || m.caption || "Медиа или сообщение без текста"), m.business_connection_id, env);
+
+    const connection = await env.DB.prepare(
+      "SELECT owner_user_id FROM business_connections WHERE id=? AND is_enabled=1"
+    ).bind(m.business_connection_id).first();
+    const hasKnownAuthor = old.sender_id !== null && old.sender_id !== undefined;
+    const isOwnerMessage = hasKnownAuthor && connection?.owner_user_id !== null &&
+      connection?.owner_user_id !== undefined &&
+      String(old.sender_id) === String(connection.owner_user_id);
+
+    // Keep the edit in message history, but notify only when the author is a known non-owner.
+    if (hasKnownAuthor && !isOwnerMessage) {
+      const chat = m.chat.title || (m.chat.username ? "@" + m.chat.username : String(m.chat.id));
+      await notifyBusiness("✏️ ИЗМЕНЕНО СООБЩЕНИЕ\n\n💬 Чат: " + chat +
+        "\n👤 Автор: " + (old.sender_name || "Неизвестен") +
+        "\n\nБЫЛО:\n" + (old.text || old.caption || "Медиа или сообщение без текста") +
+        "\n\nСТАЛО:\n" + (m.text || m.caption || "Медиа или сообщение без текста"), m.business_connection_id, env);
+    }
   }
   await saveMessage(m, env);
 }
