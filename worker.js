@@ -151,9 +151,10 @@ async function miniAppApi(url, env, user) {
     const mode = url.searchParams.get("mode") === "all" ? "all" : "events";
     const filter = mode === "all" ? "" : " AND (m.is_deleted=1 OR EXISTS (SELECT 1 FROM message_versions v WHERE v.business_connection_id=m.business_connection_id AND v.chat_id=m.chat_id AND v.message_id=m.message_id))";
     const total = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages m WHERE m.chat_id=?" + filter).bind(chatId).first();
-    const rows = await env.DB.prepare(`SELECT m.chat_id,m.message_id,m.sender_name,m.text,m.caption,m.media_type,m.is_deleted,m.message_date,
+    const rows = await env.DB.prepare(`SELECT m.chat_id,m.message_id,m.sender_id,m.sender_name,m.text,m.caption,m.media_type,m.is_deleted,m.message_date,
+      CASE WHEN m.sender_id=bc.owner_user_id THEN 1 ELSE 0 END AS is_outgoing,
       CASE WHEN EXISTS (SELECT 1 FROM message_versions v WHERE v.business_connection_id=m.business_connection_id AND v.chat_id=m.chat_id AND v.message_id=m.message_id) THEN 1 ELSE 0 END AS is_edited
-      FROM messages m WHERE m.chat_id=?` + filter + " ORDER BY m.message_date DESC LIMIT 30 OFFSET ?").bind(chatId,offset).all();
+      FROM messages m LEFT JOIN business_connections bc ON bc.id=m.business_connection_id WHERE m.chat_id=?` + filter + " ORDER BY m.message_date DESC LIMIT 30 OFFSET ?").bind(chatId,offset).all();
     return { total: total?.n || 0, offset, mode, messages: rows.results || [] };
   }
   if (path === "/api/history") {
