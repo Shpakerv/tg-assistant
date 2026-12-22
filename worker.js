@@ -699,44 +699,6 @@ async function saveMessage(m, env) {
   `).bind(m.business_connection_id, m.chat.id, m.message_id, s.id, s.name, m.date,
     m.text || null, m.caption || null, type, fileId, now, now).run();
 
-  // Диагностика ответа на сообщение: проверяем только то, что Telegram
-  // официально вложил в reply_to_message. Обычную обработку медиа не меняем.
-  if (m.reply_to_message) {
-    const reply = m.reply_to_message;
-    const [replyType, replyFileId] = mediaOf(reply);
-    const replyKind = replyType || (reply.text ? "текст" : (reply.caption ? "подпись" : "без вложения"));
-    const connection = await env.DB.prepare(
-      "SELECT user_chat_id FROM business_connections WHERE id=? AND is_enabled=1"
-    ).bind(m.business_connection_id).first();
-    if (connection?.user_chat_id) {
-      const replyKeys = Object.keys(reply).sort();
-      const photoKeys = Array.isArray(reply.photo) && reply.photo.length
-        ? Object.keys(reply.photo[reply.photo.length - 1]).sort()
-        : [];
-      const videoKeys = reply.video && typeof reply.video === "object"
-        ? Object.keys(reply.video).sort()
-        : [];
-      const flags = [
-        "has_protected_content", "has_media_spoiler", "ttl_seconds",
-        "self_destructing", "is_secret"
-      ].filter(key => Object.prototype.hasOwnProperty.call(reply, key))
-        .map(key => key + "=" + String(reply[key]));
-      const result =
-        "🔎 Диагностика исходного сообщения из reply_to_message" +
-        "\\nТип медиа: " + replyKind +
-        "\\nID сообщения: " + reply.message_id +
-        "\\nПоля сообщения: " + (replyKeys.join(", ") || "нет") +
-        "\\nПоля PhotoSize: " + (photoKeys.join(", ") || "нет") +
-        "\\nПоля Video: " + (videoKeys.join(", ") || "нет") +
-        "\\nПризнаки: " + (flags.join("; ") || "специальные признаки не переданы") +
-        "\\nКлассификация: " + (reply.has_protected_content === true ? "защищённое содержимое (это не доказывает наличие таймера)" : "обычное/не помеченное как защищённое") +
-        "\\n\\nСодержимое файла не скачивается и не пересылается этой диагностикой. Обычная обработка медиа не меняется.";
-      await notify(result, env, connection.user_chat_id);
-    }
-  } else if (m.reply_to_message === undefined && m.text) {
-    // Не уведомляем о каждом обычном сообщении: отсутствие reply_to_message
-    // не является доказательством того, что пользователь отвечал на таймерное медиа.
-  }
 
 }
 
