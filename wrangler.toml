@@ -6,11 +6,3 @@ compatibility_date = "2026-12-22"
 binding = "DB"
 database_name = "tg-assistant-db"
 database_id = "6537da6f-67c9-408c-ba0b-fba6e6c49afa"
-
-[triggers]
-crons = ["0 3 * * *"]
-
-[assets]
-directory = "./public"
-binding = "ASSETS"
-run_worker_first = true
