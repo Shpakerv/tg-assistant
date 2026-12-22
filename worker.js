@@ -10,6 +10,9 @@ export default {
       console.error("Update failed:", error);
       return new Response("Internal error", { status: 500 });
     }
+  },
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(sendSubscriptionReminders(env));
   }
 };
 
@@ -562,6 +565,12 @@ async function handleCallback(q, env) {
     await tg("answerCallbackQuery",{callback_query_id:q.id,text:"Доступ заблокирован администратором."},env);
     return;
   }
+  if (callbackData === "subscription:renew") {
+    await tg("answerCallbackQuery", { callback_query_id: q.id }, env);
+    const userId = String(q.from?.id || "");
+    if (!chatId || String(chatId) !== userId) return;
+    return showSubscription(chatId, userId, env);
+  }
   if (callbackData.startsWith("subscription:buy:") || callbackData === "subscription:buy30") {
     await tg("answerCallbackQuery", { callback_query_id: q.id }, env);
     const userId = String(q.from?.id || "");
@@ -688,12 +697,53 @@ async function showSubscription(chatId, userId, env) {
   const text = status.active
     ? (status.permanent ? "♾ Бессрочная подписка TG Assistant активна.\nСрок действия: без ограничений." : "✅ Доступ к TG Assistant активен.\nОсталось: " + days + " дн. " + hours + " ч. " + minutes + " мин.\nОкончание: " + new Date(status.until).toLocaleString("ru-RU", { timeZone: "UTC" }) + (Number(status.row.manual_until || 0) >= status.until ? "\nТип: оплаченная/администраторская подписка" : "\nТип: пробный период"))
     : "⏳ Подписка не активна.\n\nОплати доступ, чтобы пользоваться всеми функциями TG Assistant.";
-  await tg("sendMessage", { chat_id: chatId, text,
+  await tg("sendMessage", { chat_id: chatId, text: (status.active && !status.permanent ? "🔄 Продлить подписку можно заранее — новый срок добавится к текущему.\n\n" : "") + text,
     reply_markup: { inline_keyboard: [
+      [{ text: "🔄 Продлить подписку", callback_data: "subscription:renew" }],
       [{ text: "⭐ 7 дней — 25 Stars", callback_data: "subscription:buy:7" }],
       [{ text: "⭐ 15 дней — 50 Stars", callback_data: "subscription:buy:15" }],
       [{ text: "⭐ 30 дней — 100 Stars", callback_data: "subscription:buy:30" }]
     ] } }, env);
+}
+
+async function ensureReminderColumns(env) {
+  const cols=await env.DB.prepare("PRAGMA table_info(user_subscriptions)").all();
+  const names=new Set((cols.results||[]).map(c=>c.name));
+  if(!names.has("reminder_3d_sent_at")) await env.DB.prepare("ALTER TABLE user_subscriptions ADD COLUMN reminder_3d_sent_at INTEGER").run();
+  if(!names.has("reminder_1d_sent_at")) await env.DB.prepare("ALTER TABLE user_subscriptions ADD COLUMN reminder_1d_sent_at INTEGER").run();
+}
+async function sendSubscriptionReminders(env) {
+  await ensureReminderColumns(env);
+  const now=Date.now();
+  const rows=await env.DB.prepare(`SELECT s.telegram_user_id,u.private_chat_id,
+    CASE WHEN COALESCE(s.manual_until,0)>COALESCE(s.trial_until,0) THEN s.manual_until ELSE s.trial_until END AS ends_at
+    FROM user_subscriptions s JOIN bot_users u ON u.telegram_user_id=s.telegram_user_id
+    WHERE COALESCE(s.permanent_access,0)=0 AND u.private_chat_id IS NOT NULL
+      AND MAX(COALESCE(s.trial_until,0),COALESCE(s.manual_until,0))>? 
+      AND MAX(COALESCE(s.trial_until,0),COALESCE(s.manual_until,0))<=?`).bind(now,now+3*86400000+3600000).all();
+  for(const row of rows.results||[]) {
+    const left=Number(row.ends_at)-now;
+    const column=left<=86400000?"reminder_1d_sent_at":"reminder_3d_sent_at";
+    const threshold=column==="reminder_1d_sent_at"?86400000:3*86400000;
+    if(left>threshold+3600000) continue;
+    const sent=await env.DB.prepare("SELECT "+column+" AS sent FROM user_subscriptions WHERE telegram_user_id=?").bind(row.telegram_user_id).first();
+    if(sent?.sent) continue;
+    await notify("⏰ Напоминание о подписке TG Assistant\n\nДо окончания осталось примерно "+(column==="reminder_1d_sent_at"?"1 день":"3 дня")+".\nПродли подписку командой /subscription.",env,row.private_chat_id);
+    await env.DB.prepare("UPDATE user_subscriptions SET "+column+"=?,updated_at=? WHERE telegram_user_id=?").bind(now,now,row.telegram_user_id).run();
+  }
+}
+async function ensureReferralTables(env) {
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS referrals (invited_user_id TEXT PRIMARY KEY, inviter_user_id TEXT NOT NULL, created_at INTEGER NOT NULL, rewarded_at INTEGER)").run();
+}
+async function referralLink(userId,env) {
+  const me=await tg("getMe",{},env);
+  return "https://t.me/"+me.username+"?start=ref_"+encodeURIComponent(String(userId));
+}
+async function showReferral(chatId,userId,env) {
+  await ensureReferralTables(env);
+  const link=await referralLink(userId,env);
+  const stats=await env.DB.prepare("SELECT COUNT(*) total,SUM(CASE WHEN rewarded_at IS NOT NULL THEN 1 ELSE 0 END) rewarded FROM referrals WHERE inviter_user_id=?").bind(String(userId)).first();
+  await notify("🎁 Реферальная программа TG Assistant\n\nПриглашай друзей. После первой успешной оплаты приглашённым другом ты получишь +3 дня бесплатно.\n\nТвоя ссылка:\n"+link+"\n\nПриглашено: "+(stats?.total||0)+"\nБонус получен: "+(stats?.rewarded||0),env,chatId);
 }
 
 async function ensurePaymentsTable(env) {
@@ -750,8 +800,18 @@ async function handleSuccessfulPayment(message, env) {
   if (Number(inserted.meta?.changes || 0) > 0) {
     const current = await ensureSubscription(userId, env);
     const until = Math.max(now, subscriptionUntil(current)) + plan.days * 86400000;
-    await env.DB.prepare("UPDATE user_subscriptions SET manual_until=?, expired_notice_sent_at=NULL, updated_at=? WHERE telegram_user_id=?")
+    await env.DB.prepare("UPDATE user_subscriptions SET manual_until=?, expired_notice_sent_at=NULL, reminder_3d_sent_at=NULL, reminder_1d_sent_at=NULL, updated_at=? WHERE telegram_user_id=?")
       .bind(until, now, userId).run();
+    await ensureReferralTables(env);
+    const referral=await env.DB.prepare("SELECT inviter_user_id,rewarded_at FROM referrals WHERE invited_user_id=?").bind(userId).first();
+    if(referral && !referral.rewarded_at && referral.inviter_user_id!==userId) {
+      const inviter=await ensureSubscription(referral.inviter_user_id,env);
+      const bonusUntil=Math.max(now,subscriptionUntil(inviter))+3*86400000;
+      await env.DB.prepare("UPDATE user_subscriptions SET manual_until=?,expired_notice_sent_at=NULL,reminder_3d_sent_at=NULL,reminder_1d_sent_at=NULL,updated_at=? WHERE telegram_user_id=?").bind(bonusUntil,now,referral.inviter_user_id).run();
+      await env.DB.prepare("UPDATE referrals SET rewarded_at=? WHERE invited_user_id=? AND rewarded_at IS NULL").bind(now,userId).run();
+      const inviterUser=await env.DB.prepare("SELECT private_chat_id FROM bot_users WHERE telegram_user_id=?").bind(referral.inviter_user_id).first();
+      if(inviterUser?.private_chat_id) await notify("🎉 Твой друг впервые оплатил TG Assistant!\nТебе начислено +3 дня подписки.",env,inviterUser.private_chat_id);
+    }
     await notify("🎉 Оплата прошла успешно!\n\nПодписка TG Assistant активирована на " + plan.days + " дней.\nОкончание: " +
       new Date(until).toLocaleString("ru-RU", { timeZone: "UTC" }) + "\n\nПроверить статус: /subscription", env, message.chat.id);
   } else {
@@ -888,6 +948,10 @@ async function handleSubscriptionCommand(message, env, command, args) {
     await showSubscription(chatId, userId, env);
     return true;
   }
+  if (command === "/referral") {
+    await showReferral(chatId,userId,env);
+    return true;
+  }
   if (userId !== String(env.ADMIN_ID)) return false;
   if (command === "/admin") { await showAdminPanel(chatId,env); return true; }
   if (command === "/payments") { await showAdminPayments(chatId,env); return true; }
@@ -1006,6 +1070,14 @@ async function handleUpdate(u, env) {
     }
     if (command === "/start") {
       const now = Date.now();
+      await ensureReferralTables(env);
+      const startArg=args[0]||"";
+      const inviterId=startArg.startsWith("ref_")?startArg.slice(4):"";
+      if(inviterId && inviterId!==String(message.from.id) && /^\\d{1,20}$/.test(inviterId)) {
+        const exists=await env.DB.prepare("SELECT 1 FROM referrals WHERE invited_user_id=?").bind(String(message.from.id)).first();
+        const inviterExists=await env.DB.prepare("SELECT 1 FROM bot_users WHERE telegram_user_id=?").bind(inviterId).first();
+        if(!exists && inviterExists) await env.DB.prepare("INSERT OR IGNORE INTO referrals (invited_user_id,inviter_user_id,created_at) VALUES (?,?,?)").bind(String(message.from.id),inviterId,now).run();
+      }
       await env.DB.prepare(`
         INSERT INTO bot_users (telegram_user_id, private_chat_id, username, first_name, is_active, created_at, updated_at)
         VALUES (?, ?, ?, ?, 1, ?, ?)
