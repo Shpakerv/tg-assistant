@@ -753,9 +753,17 @@ async function deleteMessages(d, env) {
     if (!ownerChatId) continue;
 
     const chat = d.chat.title || (d.chat.username ? "@" + d.chat.username : String(d.chat.id));
-    await notify("🗑 УДАЛЕНО СООБЩЕНИЕ\\n\\n💬 Чат: " + chat +
-      "\\n👤 Автор: " + (old?.sender_name || "Неизвестен") +
-      "\\n\\nСОДЕРЖИМОЕ:\\n" + (old ? (old.text || old.caption || "[" + (old.media_type || "вложение") + "]") : "Предварительная копия не найдена."), env, ownerChatId);
+    const messageText = old
+      ? (old.text || old.caption || "[" + (old.media_type || "вложение") + "]")
+      : "Предварительная копия не найдена.";
+    await notify(
+      "🗑 Удалено сообщение\\n\\n" +
+      "💬 Чат: " + chat + "\\n" +
+      "👤 Автор: " + (old?.sender_name || "Неизвестен") + "\\n\\n" +
+      "📝 Сообщение:\\n" + messageText,
+      env,
+      ownerChatId
+    );
 
     if (old?.file_id && old?.media_type) {
       try {
