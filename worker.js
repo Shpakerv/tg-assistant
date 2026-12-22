@@ -553,6 +553,39 @@ async function showStats(chatId, env, messageId) {
 
 async function handleCallback(q, env) {
   const chatId = q.message?.chat?.id;
+  const callbackData = q.data || "";
+  if (callbackData.startsWith("lockedshow:")) {
+    const parts = callbackData.split(":");
+    const sourceChatId = parts[1];
+    const sourceMessageId = parts[2];
+    const ownerId = String(q.from?.id || "");
+    const connection = await env.DB.prepare(
+      "SELECT id FROM business_connections WHERE owner_user_id=? AND user_chat_id=? AND is_enabled=1 LIMIT 1"
+    ).bind(ownerId, String(chatId)).first();
+    if (!chatId || !ownerId || !connection || !sourceChatId || !sourceMessageId) {
+      await tg("answerCallbackQuery", { callback_query_id: q.id, text: "Нет доступа к этому сообщению." }, env);
+      return;
+    }
+    await tg("answerCallbackQuery", { callback_query_id: q.id }, env);
+    const status = await subscriptionStatus(ownerId, env);
+    if (!status.active) {
+      await notify("🔒 Для просмотра удалённых сообщений нужна активная подписка TG Assistant.\n\nС подпиской ты получаешь:\n• уведомления об удалённых и изменённых сообщениях;\n• просмотр сохранённого текста удалённых сообщений;\n• историю изменений сообщений;\n• архив переписок и поиск по нему;\n• доступ к сохранённым обычным фото и видео, если Telegram разрешил их повторную отправку.\n\n🎁 Пробный период завершён. Чтобы подключить доступ, напиши администратору бота.\n\nПроверить статус: /subscription", env, chatId);
+      return;
+    }
+    const row = await env.DB.prepare(
+      "SELECT m.sender_name,m.text,m.caption,m.media_type,m.file_id,m.is_deleted,c.title,c.username FROM messages m LEFT JOIN chats c ON c.business_connection_id=m.business_connection_id AND c.chat_id=m.chat_id WHERE m.business_connection_id=? AND m.chat_id=? AND m.message_id=?"
+    ).bind(connection.id, sourceChatId, sourceMessageId).first();
+    if (!row) {
+      await notify("Не удалось найти сохранённую копию этого сообщения.", env, chatId);
+      return;
+    }
+    await notify("🗑 Удалённое сообщение\n\n💬 Чат: " + (row.title || (row.username ? "@" + row.username : sourceChatId)) + "\n👤 Автор: " + (row.sender_name || "Неизвестен") + "\n\n📝 Содержимое:\n" + (row.text || row.caption || (row.media_type ? "[" + row.media_type + "]" : "Текстовая копия недоступна.")), env, chatId);
+    if (row.file_id && row.media_type) {
+      try { await sendArchivedMedia(chatId, row.media_type, row.file_id, row.caption, env); }
+      catch (error) { console.error("Locked message media resend failed:", error); }
+    }
+    return;
+  }
   if (!chatId || String(chatId) !== String(env.ADMIN_ID)) {
     await tg("answerCallbackQuery", { callback_query_id: q.id, text: "Нет доступа" }, env);
     return;
@@ -603,15 +636,14 @@ async function subscriptionStatus(userId, env) {
 async function gateBusinessUpdate(update, env) {
   const connectionId = update.business_message?.business_connection_id || update.edited_business_message?.business_connection_id || update.deleted_business_messages?.business_connection_id;
   if (!connectionId) return true;
-  const connection = await env.DB.prepare("SELECT owner_user_id, user_chat_id FROM business_connections WHERE id=? AND is_enabled=1").bind(connectionId).first();
+  const connection = await env.DB.prepare("SELECT owner_user_id FROM business_connections WHERE id=? AND is_enabled=1").bind(connectionId).first();
   if (!connection) return true;
   if (String(connection.owner_user_id) === String(env.ADMIN_ID)) return true;
   const status = await subscriptionStatus(connection.owner_user_id, env);
   if (status.active) return true;
-  if (!status.row.expired_notice_sent_at && connection.user_chat_id) {
-    await notify("⏳ Пробный период TG Assistant завершён. Для продолжения работы нужна активная подписка. Пока тарифы и оплата не подключены — обратись к администратору бота.", env, connection.user_chat_id);
-    await env.DB.prepare("UPDATE user_subscriptions SET expired_notice_sent_at=?, updated_at=? WHERE telegram_user_id=?").bind(Date.now(), Date.now(), String(connection.owner_user_id)).run();
-  }
+  // Deletion events still pass through so the user can see who deleted a message.
+  // The message contents remain locked until the subscription is active.
+  if (update.deleted_business_messages) return true;
   return false;
 }
 async function showSubscription(chatId, userId, env) {
@@ -968,6 +1000,15 @@ async function deleteMessages(d, env) {
     const messageText = old
       ? (old.text || old.caption || "[" + (old.media_type || "вложение") + "]")
       : "Предварительная копия не найдена.";
+    const status = await subscriptionStatus(connection.owner_user_id, env);
+    if (!status.active && String(connection.owner_user_id) !== String(env.ADMIN_ID)) {
+      await tg("sendMessage", {
+        chat_id: ownerChatId,
+        text: "🗑 " + (old?.sender_name || "Пользователь") + " удалил сообщение.\n\nНажми «Показать сообщение», чтобы открыть сохранённое содержимое.",
+        reply_markup: { inline_keyboard: [[{ text: "👁 Показать сообщение", callback_data: "lockedshow:" + d.chat.id + ":" + id }]] }
+      }, env);
+      continue;
+    }
     await notify(
       "🗑 Удалено сообщение\n\n" +
       "💬 Чат: " + chat + "\n" +
