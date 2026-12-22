@@ -618,6 +618,11 @@ async function handleCallback(q, env) {
     }
     return;
   }
+  if (q.data === "user:home") {
+    await tg("answerCallbackQuery", { callback_query_id: q.id }, env);
+    if (chatId && String(chatId) === callerId) return showMenu(chatId, env, q.message.message_id);
+    return;
+  }
   if (!chatId || String(chatId) !== String(env.ADMIN_ID)) {
     await tg("answerCallbackQuery", { callback_query_id: q.id, text: "Нет доступа" }, env);
     return;
@@ -633,7 +638,6 @@ async function handleCallback(q, env) {
   if (q.data.startsWith("admin:permanent:")) {const p=q.data.split(":");return adminSetPermanent(chatId,p[2],p[3]==="on",env,messageId);}
   if (q.data.startsWith("admin:block:")) return setUserBlocked(chatId,q.data.split(":")[2],true,env,messageId);
   if (q.data.startsWith("admin:unblock:")) return setUserBlocked(chatId,q.data.split(":")[2],false,env,messageId);
-  if (q.data === "user:home") return showMenu(chatId, env, messageId);
   if (q.data === "menu:home") return showMenu(chatId, env, messageId);
   if (q.data === "menu:chats") return showChats(chatId, env, messageId);
   if (q.data.startsWith("chatpage:")) {
