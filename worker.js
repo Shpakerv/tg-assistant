@@ -289,9 +289,9 @@ async function notifyBusiness(text, businessConnectionId, env) {
 function menuKeyboard() {
   return { inline_keyboard: [
     [{ text: "🚀 Открыть TG Assistant", web_app: { url: "https://tg-assistant.loltop231234.workers.dev/app" } }],
-    [{ text: "💬 Чаты", callback_data: "menu:chats" }, { text: "🕘 Последние сообщения", callback_data: "menu:recent" }],
-    [{ text: "📊 Статистика", callback_data: "menu:stats" }, { text: "ℹ️ Помощь", callback_data: "menu:help" }],
-    [{ text: "🔎 Поиск по архиву", callback_data: "menu:search" }],
+    [{ text: "💬 Архив чатов", callback_data: "menu:chats" }, { text: "🕘 Последние сообщения", callback_data: "menu:recent" }],
+    [{ text: "📊 Статистика архива", callback_data: "menu:stats" }, { text: "ℹ️ Как пользоваться", callback_data: "menu:help" }],
+    [{ text: "🔎 Найти сообщение", callback_data: "menu:search" }],
     [{ text: "🛠 Админ-панель", callback_data: "menu:admin" }]
   ] };
 }
@@ -299,7 +299,7 @@ function menuKeyboard() {
 async function showMenu(chatId, env, messageId) {
   const payload = {
     chat_id: chatId,
-    text: "🗂 TG Assistant\n\nОткрой мини-приложение для удобного управления архивом. Старые команды тоже доступны.",
+    text: "🗂 Главное меню TG Assistant\n\nУправляй архивом переписок: открывай чаты, просматривай последние сообщения, ищи по истории и проверяй статистику.",
     reply_markup: menuKeyboard()
   };
   if (messageId) {
@@ -313,7 +313,7 @@ async function showMenu(chatId, env, messageId) {
 async function editPanel(chatId, messageId, text, env) {
   const payload = {
     chat_id: chatId, text: text.slice(0, 3900),
-    reply_markup: { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "menu:home" }]] }
+    reply_markup: { inline_keyboard: [[{ text: "⬅️ Главное меню", callback_data: "menu:home" }]] }
   };
   if (messageId) {
     payload.message_id = messageId;
@@ -363,11 +363,11 @@ async function showConversation(chatId, targetChatId, env, messageId, offset = 0
     where += " AND (m.text LIKE ? OR m.caption LIKE ? OR m.sender_name LIKE ?)";
     const p = "%" + filter.value + "%";
     binds.push(p, p, p);
-    heading = "\\nФильтр: " + filter.value;
+    heading = "\nФильтр: " + filter.value;
   } else if (filter?.type === "date") {
     where += " AND m.message_date>=? AND m.message_date<?";
     binds.push(filter.start, filter.end);
-    heading = "\\nДата: " + filter.label;
+    heading = "\nДата: " + filter.label;
   }
   const total = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages m WHERE " + where)
     .bind(...binds).first();
@@ -388,8 +388,8 @@ async function showConversation(chatId, targetChatId, env, messageId, offset = 0
     const stamp = new Date(Number(m.message_date) * 1000).toLocaleString("ru-RU", { timeZone: "UTC" });
     return (m.is_deleted ? "🗑 УДАЛЕНО · " : (m.is_edited ? "✏️ ИЗМЕНЕНО · " : "")) +
       (m.sender_name || "Неизвестен") + " · " + stamp +
-      "\\n" + value + "\\nID: " + m.message_id;
-  }).join("\\n\\n") : "Сообщений по этому запросу не найдено.";
+      "\n" + value + "\nID: " + m.message_id;
+  }).join("\n\n") : "Сообщений по этому запросу не найдено.";
   const keyboard = items.slice().reverse().slice(0, 8).map(m => [{
     text: "🕘 История " + m.message_id,
     callback_data: "hist:" + m.chat_id + ":" + m.message_id
@@ -404,8 +404,8 @@ async function showConversation(chatId, targetChatId, env, messageId, offset = 0
   keyboard.push([{ text: "⬅️ К чатам", callback_data: "menu:chats" }]);
   const payload = {
     chat_id: chatId,
-    text: ("💬 Переписка: " + title + heading + "\\nСтраница " + (Math.floor(offset / pageSize) + 1) +
-      " · Всего: " + (total?.n || 0) + "\\n\\n" + body).slice(0, 3900),
+    text: ("💬 Архив чата: " + title + heading + "\nСтраница " + (Math.floor(offset / pageSize) + 1) +
+      " · Всего: " + (total?.n || 0) + "\n\n" + body).slice(0, 3900),
     reply_markup: { inline_keyboard: keyboard }
   };
   if (messageId) {
@@ -477,16 +477,16 @@ async function showMessageHistory(chatId, targetChatId, messageIdToFind, env, pa
   if (!current && !old.length) return editPanel(chatId, panelMessageId, "История этого сообщения не найдена.", env);
   const lines = old.map((v, i) => {
     const stamp = new Date(Number(v.version_date)).toLocaleString("ru-RU", { timeZone: "UTC" });
-    return (i + 1) + ". Предыдущая версия · " + stamp + "\\n" + (v.text || v.caption || "[медиа без текста]");
+    return (i + 1) + ". Предыдущая версия · " + stamp + "\n" + (v.text || v.caption || "[медиа без текста]");
   });
   if (current) {
     const stamp = new Date(Number(current.message_date) * 1000).toLocaleString("ru-RU", { timeZone: "UTC" });
     lines.push("Текущая сохранённая версия · " + stamp + (current.is_deleted ? " · удалено" : "") +
-      "\\n" + (current.text || current.caption || (current.media_type ? "[" + current.media_type + "]" : "[без текста]")));
+      "\n" + (current.text || current.caption || (current.media_type ? "[" + current.media_type + "]" : "[без текста]")));
   }
   await editPanel(chatId, panelMessageId,
-    "🕘 История сообщения " + messageIdToFind + "\\nАвтор: " + (current?.sender_name || "неизвестен") +
-    "\\n\\n" + lines.join("\\n\\n"), env);
+    "🕘 История сообщения " + messageIdToFind + "\nАвтор: " + (current?.sender_name || "неизвестен") +
+    "\n\n" + lines.join("\n\n"), env);
 }
 
 async function showRecent(chatId, env, messageId) {
@@ -504,15 +504,15 @@ async function showRecent(chatId, env, messageId) {
     const value = (m.text || m.caption || (m.media_type ? "[" + m.media_type + "]" : "[без текста]")).replace(/\\s+/g, " ").slice(0, 240);
     const stamp = new Date(Number(m.message_date) * 1000).toLocaleString("ru-RU", { timeZone: "UTC" });
     return (i + 1) + ". " + (m.is_deleted ? "🗑 " : "") + chat +
-      "\\n   " + (m.sender_name || "Неизвестен") + " · " + stamp + "\\n   " + value;
-  }).join("\\n\\n") : "Архив пока пуст.";
-  await editPanel(chatId, messageId, "🕘 Последние сообщения\\n\\n" + body, env);
+      "\n   " + (m.sender_name || "Неизвестен") + " · " + stamp + "\n   " + value;
+  }).join("\n\n") : "Архив пока пуст.";
+  await editPanel(chatId, messageId, "🕘 Последние сообщения\n\n" + body, env);
 }
 
 async function searchArchive(chatId, query, env, messageId) {
   const q = query.trim().slice(0, 100);
   if (!q) return editPanel(chatId, messageId,
-    "🔎 Поиск по архиву\\n\\nИспользуй команду:\\n/search слово или фраза\\n\\nПоиск проверяет текст, подписи, имя автора и название/username чата.", env);
+    "🔎 Поиск по архиву\n\nИспользуй команду:\n/search слово или фраза\n\nПоиск проверяет текст, подписи, имя автора и название/username чата.", env);
   const pattern = "%" + q + "%";
   const rows = await env.DB.prepare(`
     SELECT m.sender_name, m.text, m.caption, m.media_type, m.is_deleted,
@@ -535,10 +535,10 @@ async function searchArchive(chatId, query, env, messageId) {
       .replace(/\\s+/g, " ").slice(0, 220);
     const stamp = new Date(Number(m.message_date) * 1000).toLocaleString("ru-RU", { timeZone: "UTC" });
     return (i + 1) + ". " + (m.is_deleted ? "🗑 " : "") + chat +
-      "\\n   " + (m.sender_name || "Неизвестен") + " · " + stamp +
-      "\\n   " + value + "\\n   ID сообщения: " + m.message_id;
-  }).join("\\n\\n") : "Совпадений не найдено.";
-  await editPanel(chatId, messageId, "🔎 Результаты поиска: «" + q + "»\\n\\n" + body, env);
+      "\n   " + (m.sender_name || "Неизвестен") + " · " + stamp +
+      "\n   " + value + "\n   ID сообщения: " + m.message_id;
+  }).join("\n\n") : "Совпадений не найдено.";
+  await editPanel(chatId, messageId, "🔎 Результаты поиска: «" + q + "»\n\n" + body, env);
 }
 
 async function showStats(chatId, env, messageId) {
@@ -549,11 +549,11 @@ async function showStats(chatId, env, messageId) {
     env.DB.prepare("SELECT COUNT(*) AS n FROM chats").first(),
     env.DB.prepare("SELECT COUNT(*) AS n FROM business_connections WHERE is_enabled=1").first()
   ]);
-  const body = "📊 Статистика архива\\n\\nЧатов: " + (chats?.n || 0) +
-    "\\nСообщений: " + (messages?.n || 0) +
-    "\\nИсторий редактирования: " + (versions?.n || 0) +
-    "\\nСобытий удаления: " + (deletions?.n || 0) +
-    "\\nАктивных Business-подключений: " + (connections?.n || 0);
+  const body = "📊 Статистика архива\n\nЧатов: " + (chats?.n || 0) +
+    "\nСообщений: " + (messages?.n || 0) +
+    "\nИсторий редактирования: " + (versions?.n || 0) +
+    "\nСобытий удаления: " + (deletions?.n || 0) +
+    "\nАктивных Business-подключений: " + (connections?.n || 0);
   await editPanel(chatId, messageId, body, env);
 }
 
@@ -645,9 +645,9 @@ async function handleCallback(q, env) {
     return showConversation(chatId, p[1], env, messageId, Number(p[2]) || 0);
   }
   if (q.data.startsWith("chatsearchhelp:")) return editPanel(chatId, messageId,
-    "🔎 Поиск внутри чата\\n\\nОтправь команду:\\n/chatsearch ID_ЧАТ слово или фраза\\nПример: /chatsearch -1001234567890 привет\\n\\nID чата можно посмотреть в списке переписок/архиве.", env);
+    "🔎 Поиск внутри чата\n\nОтправь команду:\n/chatsearch ID_ЧАТ слово или фраза\nПример: /chatsearch -1001234567890 привет\n\nID чата можно посмотреть в списке переписок/архиве.", env);
   if (q.data.startsWith("chatdatehelp:")) return editPanel(chatId, messageId,
-    "📅 Фильтр по дате\\n\\nОтправь команду:\\n/chatdate ID_ЧАТ ГГГГ-ММ-ДД\\nПример: /chatdate -1001234567890 2026-12-22\\n\\nПоказывает сообщения за указанную дату.", env);
+    "📅 Фильтр по дате\n\nОтправь команду:\n/chatdate ID_ЧАТ ГГГГ-ММ-ДД\nПример: /chatdate -1001234567890 2026-12-22\n\nПоказывает сообщения за указанную дату.", env);
   if (q.data.startsWith("export:")) return exportConversation(chatId, q.data.slice(7), env);
   if (q.data.startsWith("chat:")) return showConversation(chatId, q.data.slice(5), env, messageId);
   if (q.data.startsWith("hist:")) {
@@ -657,9 +657,9 @@ async function handleCallback(q, env) {
   if (q.data === "menu:recent") return showRecent(chatId, env, messageId);
   if (q.data === "menu:stats") return showStats(chatId, env, messageId);
   if (q.data === "menu:search") return editPanel(chatId, messageId,
-    "🔎 Поиск по архиву\\n\\nОтправь команду в чат с ботом:\\n/search слово или фраза\\n\\nИщу по тексту сообщений, подписям, имени автора и названию/username чата. Показываю до 10 совпадений.", env);
+    "🔎 Поиск по архиву\n\nОтправь команду в чат с ботом:\n/search слово или фраза\n\nИщу по тексту сообщений, подписям, имени автора и названию/username чата. Показываю до 10 совпадений.", env);
   if (q.data === "menu:help") return editPanel(chatId, messageId,
-    "ℹ️ TG Assistant\\n\\nСохраняет доступные сообщения подключённых Business-чатов, фиксирует полученные события редактирования и удаления, хранит версии текста и отправляет уведомления.\\n\\nДоступность зависит от разрешений Telegram Business. Защищённые одноразовые медиа не обходятся. Используй архив законно и с соблюдением приватности участников.", env);
+    "ℹ️ Как работает TG Assistant\n\n• Сохраняет сообщения из подключённых чатов Telegram Business, доступные через Telegram Bot API.\n• Уведомляет об изменении и удалении сообщений.\n• Хранит предыдущие версии текста и позволяет просматривать историю.\n• Помогает искать сообщения и просматривать архив.\n\nВажно: состав сохраняемых данных зависит от разрешений Telegram Business. Защищённые и одноразовые медиа бот не обходит.", env);
 }
 
 
@@ -782,7 +782,7 @@ async function showReferral(chatId,userId,env,messageId) {
   await ensureReferralTables(env);
   const link=await referralLink(userId,env);
   const stats=await env.DB.prepare("SELECT COUNT(*) total,SUM(CASE WHEN rewarded_at IS NOT NULL THEN 1 ELSE 0 END) rewarded FROM referrals WHERE inviter_user_id=?").bind(String(userId)).first();
-  const payload={chat_id:chatId,text:"🎁 РЕФЕРАЛЬНАЯ ПРОГРАММА TG ASSISTANT\\n\\nПриглашай друзей. После первой успешной оплаты приглашённым другом ты получишь +3 дня бесплатно.\\n\\nТвоя ссылка:\\n"+link+"\\n\\nПриглашено: "+(stats?.total||0)+"\\nБонус получен: "+(stats?.rewarded||0),reply_markup:{inline_keyboard:[
+  const payload={chat_id:chatId,text:"🎁 Реферальная программа TG Assistant\n\nПриглашай друзей. После первой успешной оплаты приглашённым другом ты получишь +3 дня бесплатно.\n\nТвоя ссылка:\n"+link+"\n\nПриглашено: "+(stats?.total||0)+"\nБонус получен: "+(stats?.rewarded||0),reply_markup:{inline_keyboard:[
     [{text:"👤 Личный кабинет",callback_data:"user:account"}],
     [{text:"🔄 Продлить подписку",callback_data:"subscription:renew"}],
     [{text:"⬅️ Главное меню",callback_data:"user:home"}]
@@ -801,7 +801,7 @@ async function showPersonalCabinet(chatId,userId,env,messageId) {
   const left=Math.max(0,status.until-Date.now());
   const duration=status.permanent?"без ограничений":status.active?(Math.floor(left/86400000)+" дн. "+Math.floor(left%86400000/3600000)+" ч. "+Math.floor(left%3600000/60000)+" мин."):"доступ завершён";
   const ending=status.permanent?"без ограничений":status.until?new Date(status.until).toLocaleString("ru-RU",{timeZone:"UTC"}):"не оформлялась";
-  const text="👤 ЛИЧНЫЙ КАБИНЕТ\\n\\nСтатус: "+(status.active?"✅ активна":"⌛ не активна")+"\\nОсталось: "+duration+"\\nОкончание: "+ending+"\\n\\n💳 Платежей: "+(payments?.n||0)+"\\n⭐ Потрачено: "+(spent?.n||0)+" Stars\\n👥 Приглашено друзей: "+(referrals?.n||0);
+  const text="👤 Личный кабинет\n\nСтатус: "+(status.active?"✅ активна":"⌛ не активна")+"\nОсталось: "+duration+"\nОкончание: "+ending+"\n\n💳 Платежей: "+(payments?.n||0)+"\n⭐ Потрачено: "+(spent?.n||0)+" Stars\n👥 Приглашено друзей: "+(referrals?.n||0);
   const payload={chat_id:chatId,text,reply_markup:{inline_keyboard:[
     [{text:"🔄 Продлить подписку",callback_data:"subscription:renew"}],
     [{text:"👥 Реферальная программа",callback_data:"user:referrals"}],
@@ -911,7 +911,7 @@ async function showAdminPanel(chatId,env,messageId) {
     env.DB.prepare("SELECT COUNT(*) n FROM bot_users WHERE created_at>=?").bind(Date.now()-86400000).first(),
     env.DB.prepare("SELECT COUNT(*) n FROM bot_users WHERE created_at>=?").bind(Date.now()-2592000000).first()
   ]);
-  const text="🛠 АДМИН-ПАНЕЛЬ\n\n👥 Пользователей: "+(u?.n||0)+"\n✅ Активных подписок: "+(a?.n||0)+"\n⛔ Заблокировано: "+(b?.n||0)+"\n⭐ Выручка: "+(r?.n||0)+" Stars\n💳 Платежей: "+(p?.n||0)+"\n🆕 Новых за сутки: "+(d?.n||0)+"\n📅 Новых за месяц: "+(m?.n||0);
+  const text="🛠 Панель администратора\n\n👥 Пользователей: "+(u?.n||0)+"\n✅ Активных подписок: "+(a?.n||0)+"\n⛔ Заблокировано: "+(b?.n||0)+"\n⭐ Выручка: "+(r?.n||0)+" Stars\n💳 Платежей: "+(p?.n||0)+"\n🆕 Новых за сутки: "+(d?.n||0)+"\n📅 Новых за месяц: "+(m?.n||0);
   const payload={chat_id:chatId,text,reply_markup:{inline_keyboard:[
     [{text:"👥 Все пользователи",callback_data:"admin:users:0"}],
     [{text:"💳 История платежей",callback_data:"admin:payments:0"}],
@@ -930,7 +930,7 @@ async function showAdminUsers(chatId,env,messageId,offset=0) {
   const items=r.results||[], kb=items.map(x=>[{text:(x.blocked_id?"⛔ ":Number(x.permanent_access)===1?"♾ ":Number(x.access_until)>Date.now()?"✅ ":"⌛ ")+(x.first_name||x.username||x.telegram_user_id).toString().slice(0,30)+(x.username?" · @"+x.username:""),callback_data:"admin:user:"+x.telegram_user_id}]);
   const nav=[];if(offset>0)nav.push({text:"⬅️",callback_data:"admin:users:"+Math.max(0,offset-limit)});if(offset+limit<Number(total?.n||0))nav.push({text:"➡️",callback_data:"admin:users:"+(offset+limit)});if(nav.length)kb.push(nav);
   kb.push([{text:"⬅️ Админ-панель",callback_data:"menu:admin"}]);
-  const payload={chat_id:chatId,text:"👥 ПОЛЬЗОВАТЕЛИ · "+(offset+1)+"–"+Math.min(offset+items.length,Number(total?.n||0))+" из "+(total?.n||0)+"\nВыбери пользователя:",reply_markup:{inline_keyboard:kb}};
+  const payload={chat_id:chatId,text:"👥 Пользователи · "+(offset+1)+"–"+Math.min(offset+items.length,Number(total?.n||0))+" из "+(total?.n||0)+"\nВыбери пользователя:",reply_markup:{inline_keyboard:kb}};
   if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
 }
 async function showAdminUser(chatId,id,env,messageId) {
