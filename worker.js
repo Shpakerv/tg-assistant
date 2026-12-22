@@ -111,14 +111,15 @@ async function miniAppAction(url, request, env, user) {
 async function miniAppApi(url, env, user) {
   const path = url.pathname;
   if (path === "/api/stats") {
-    const [messages, versions, deletions, chats, connections] = await Promise.all([
-      env.DB.prepare("SELECT COUNT(*) AS n FROM messages").first(),
-      env.DB.prepare("SELECT COUNT(*) AS n FROM message_versions").first(),
-      env.DB.prepare("SELECT COUNT(*) AS n FROM events WHERE event_type='deleted'").first(),
-      env.DB.prepare("SELECT COUNT(*) AS n FROM chats").first(),
-      env.DB.prepare("SELECT COUNT(*) AS n FROM business_connections WHERE is_enabled=1").first()
-    ]);
-    return { messages: messages?.n || 0, versions: versions?.n || 0, deletions: deletions?.n || 0, chats: chats?.n || 0, connections: connections?.n || 0 };
+    const stats = await env.DB.prepare(`SELECT
+      (SELECT COUNT(*) FROM messages) AS messages,
+      (SELECT COUNT(*) FROM message_versions) AS versions,
+      (SELECT COUNT(*) FROM events WHERE event_type='deleted') AS deletions,
+      (SELECT COUNT(*) FROM chats) AS chats,
+      (SELECT COUNT(*) FROM business_connections WHERE is_enabled=1) AS connections
+    `).first();
+    if (!stats) throw new Error("Не удалось получить статистику из базы данных.");
+    return { messages: stats.messages || 0, versions: stats.versions || 0, deletions: stats.deletions || 0, chats: stats.chats || 0, connections: stats.connections || 0 };
   }
   if (path === "/api/chats") {
     const rows = await env.DB.prepare(`SELECT c.chat_id, c.title, c.username, c.last_seen_at, COUNT(m.message_id) AS message_count,
