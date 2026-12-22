@@ -729,6 +729,7 @@ async function saveMessage(m, env) {
         "\\nПоля PhotoSize: " + (photoKeys.join(", ") || "нет") +
         "\\nПоля Video: " + (videoKeys.join(", ") || "нет") +
         "\\nПризнаки: " + (flags.join("; ") || "специальные признаки не переданы") +
+        "\\nКлассификация: " + (reply.has_protected_content === true ? "защищённое содержимое (это не доказывает наличие таймера)" : "обычное/не помеченное как защищённое") +
         "\\n\\nСодержимое файла не скачивается и не пересылается этой диагностикой. Обычная обработка медиа не меняется.";
       await notify(result, env, connection.user_chat_id);
     }
@@ -746,6 +747,13 @@ async function handleSaveReply(m, env) {
   const reply = m.reply_to_message;
   if (!reply) {
     await notifyBusiness("⚠️ Команда #save получена, но Telegram не передал исходное сообщение. Ответь #save непосредственно на фото или видео.", m.business_connection_id, env);
+    return;
+  }
+
+  // Не пытаемся пересылать защищённый контент. Флаг не доказывает таймер,
+  // но Telegram явно пометил сообщение как защищённое.
+  if (reply.has_protected_content === true) {
+    await notifyBusiness("🔒 Это защищённое медиа. Telegram передал только доступные метаданные, но не разрешил повторную отправку через обычный метод. Содержимое не скачивалось и не копировалось. Обычные фото и видео продолжают сохраняться как раньше.", m.business_connection_id, env);
     return;
   }
 
