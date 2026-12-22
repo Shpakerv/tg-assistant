@@ -757,10 +757,10 @@ async function deleteMessages(d, env) {
       ? (old.text || old.caption || "[" + (old.media_type || "вложение") + "]")
       : "Предварительная копия не найдена.";
     await notify(
-      "🗑 Удалено сообщение\\n\\n" +
-      "💬 Чат: " + chat + "\\n" +
-      "👤 Автор: " + (old?.sender_name || "Неизвестен") + "\\n\\n" +
-      "📝 Сообщение:\\n" + messageText,
+      "🗑 Удалено сообщение\n\n" +
+      "💬 Чат: " + chat + "\n" +
+      "👤 Автор: " + (old?.sender_name || "Неизвестен") + "\n\n" +
+      "📝 Сообщение:\n" + messageText,
       env,
       ownerChatId
     );
