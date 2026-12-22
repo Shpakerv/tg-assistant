@@ -624,7 +624,8 @@ async function handleCallback(q, env) {
   if (q.data.startsWith("admin:payments:")) return showAdminPayments(chatId,env,messageId,Number(q.data.split(":")[2])||0);
   if (q.data === "admin:stats") return showAdminStats(chatId,env,messageId);
   if (q.data.startsWith("admin:user:")) return showAdminUser(chatId,q.data.split(":")[2],env,messageId);
-  if (q.data.startsWith("admin:grant:")) {const p=q.data.split(":");return adminGrantDays(chatId,p[2],Number(p[3]),env,messageId);}\n  if (q.data.startsWith("admin:permanent:")) {const p=q.data.split(":");return adminSetPermanent(chatId,p[2],p[3]==="on",env,messageId);}
+  if (q.data.startsWith("admin:grant:")) {const p=q.data.split(":");return adminGrantDays(chatId,p[2],Number(p[3]),env,messageId);}
+  if (q.data.startsWith("admin:permanent:")) {const p=q.data.split(":");return adminSetPermanent(chatId,p[2],p[3]==="on",env,messageId);}
   if (q.data.startsWith("admin:block:")) return setUserBlocked(chatId,q.data.split(":")[2],true,env,messageId);
   if (q.data.startsWith("admin:unblock:")) return setUserBlocked(chatId,q.data.split(":")[2],false,env,messageId);
   if (q.data === "menu:home") return showMenu(chatId, env, messageId);
@@ -884,7 +885,8 @@ async function showAdminUser(chatId,id,env,messageId) {
   const text="👤 ПОЛЬЗОВАТЕЛЬ\n\n"+(name||"Без имени")+"\nID: "+id+"\nРегистрация: "+new Date(Number(u.created_at||0)).toLocaleString("ru-RU",{timeZone:"UTC"})+"\nПодписка: "+(permanent?"♾ бессрочная":until>Date.now()?"✅ активна":"⌛ завершена")+"\nДоступ до: "+(permanent?"без ограничений":until?new Date(until).toLocaleString("ru-RU",{timeZone:"UTC"}):"не выдавался")+"\nОплачено: "+(pay?.amount||0)+" Stars · платежей: "+(pay?.n||0)+"\nБлокировка: "+(u.blocked_id?"⛔ да":"нет");
   const kb=[
     [{text:"+7 дней",callback_data:"admin:grant:"+id+":7"},{text:"+15 дней",callback_data:"admin:grant:"+id+":15"},{text:"+30 дней",callback_data:"admin:grant:"+id+":30"}],
-    [{text:permanent?"♻️ Снять бессрочную подписку":"♾ Выдать бессрочную подписку",callback_data:"admin:permanent:"+id+":"+(permanent?"off":"on")}],\n    [u.blocked_id?{text:"🔓 Разблокировать",callback_data:"admin:unblock:"+id}:{text:"⛔ Заблокировать",callback_data:"admin:block:"+id}],
+    [{text:permanent?"♻️ Снять бессрочную подписку":"♾ Выдать бессрочную подписку",callback_data:"admin:permanent:"+id+":"+(permanent?"off":"on")}],
+    [u.blocked_id?{text:"🔓 Разблокировать",callback_data:"admin:unblock:"+id}:{text:"⛔ Заблокировать",callback_data:"admin:block:"+id}],
     [{text:"⬅️ К пользователям",callback_data:"admin:users:0"}]
   ];
   const payload={chat_id:chatId,text,reply_markup:{inline_keyboard:kb}};
