@@ -3,7 +3,7 @@ export default {
     const url = new URL(request.url);
     if (request.method === "GET" && (url.pathname === "/app" || url.pathname === "/app/")) {
       if (!env.ASSETS) return new Response("Mini App assets are not configured", { status: 503 });
-      return env.ASSETS.fetch(new Request(new URL("/index.html", request.url), request));
+      return env.ASSETS.fetch(new Request(new URL("/index.html", request.url).toString(), { method: "GET" }));
     }
     if (request.method === "GET" && url.pathname.startsWith("/api/")) {
       try {
@@ -54,7 +54,7 @@ async function authorizeMiniApp(request, env) {
   if (!hash) throw Object.assign(new Error("Не удалось проверить вход Telegram."), { status: 401 });
   const entries = [];
   for (const [key, value] of params.entries()) if (key !== "hash") entries.push([key, value]);
-  entries.sort((a,b) => a[0].localeCompare(b[0]));
+  entries.sort((a,b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
   const checkString = entries.map(([k,v]) => k + "=" + v).join("\\n");
   const secret = await hmacSha256(new TextEncoder().encode("WebAppData"), env.BOT_TOKEN);
   const expected = hexOf(await hmacSha256(secret, checkString));
