@@ -2,6 +2,9 @@ name = "tg-assistant"
 main = "worker.js"
 compatibility_date = "2026-12-22"
 
+[triggers]
+crons = ["0 * * * *"]
+
 [[d1_databases]]
 binding = "DB"
 database_name = "tg-assistant-db"
