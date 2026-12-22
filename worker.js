@@ -573,8 +573,8 @@ async function handleCallback(q, env) {
       return;
     }
     const row = await env.DB.prepare(
-      "SELECT m.sender_name,m.text,m.caption,m.media_type,m.file_id,m.is_deleted,c.title,c.username FROM messages m LEFT JOIN chats c ON c.business_connection_id=m.business_connection_id AND c.chat_id=m.chat_id WHERE m.business_connection_id=? AND m.chat_id=? AND m.message_id=?"
-    ).bind(connection.id, sourceChatId, sourceMessageId).first();
+      "SELECT m.sender_name,m.text,m.caption,m.media_type,m.file_id,m.is_deleted,c.title,c.username FROM messages m JOIN business_connections bc ON bc.id=m.business_connection_id LEFT JOIN chats c ON c.business_connection_id=m.business_connection_id AND c.chat_id=m.chat_id WHERE bc.owner_user_id=? AND m.chat_id=? AND m.message_id=? LIMIT 1"
+    ).bind(ownerId, sourceChatId, sourceMessageId).first();
     if (!row) {
       await notify("Не удалось найти сохранённую копию этого сообщения.", env, chatId);
       return;
