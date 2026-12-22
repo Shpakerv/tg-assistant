@@ -667,7 +667,27 @@ async function saveMessage(m, env) {
         await notify("✅ Повторная отправка медиа прошла успешно.", env);
       } catch (error) {
         console.error("Replied media archive failed:", error);
-        await notify("⚠️ Ошибка повторной отправки медиа:\\n" + String(error?.message || error).slice(0, 1200), env);
+        const errorText = String(error?.message || error);
+        if (/SelfDestructingPhoto/i.test(errorText)) {
+          const metadata = {
+            reason: "Telegram marked this attachment as a self-destructing photo and does not allow it to be resent as a regular photo.",
+            reply_message_id: replied.message_id || null,
+            media_type: replyMediaType,
+            author: s.name,
+            detected_at: new Date().toISOString()
+          };
+          await env.DB.prepare(`
+            INSERT INTO events (business_connection_id, chat_id, message_id, event_type, event_date, details, notified)
+            VALUES (?, ?, ?, 'self_destructing_media_unavailable', ?, ?, 1)
+          `).bind(m.business_connection_id, m.chat.id, replied.message_id || m.message_id,
+            Date.now(), JSON.stringify(metadata)).run();
+          await notify("🔒 Telegram распознал вложение как одноразовое фото.\\n\\nСамо изображение недоступно для повторной отправки: Telegram запрещает использовать его как обычное фото.\\n\\n📌 Сохранены только сведения о событии:\\n• Чат: " + chatTitle +
+            "\\n• Кто ответил: " + s.name +
+            "\\n• ID исходного сообщения: " + (replied.message_id || "не передан") +
+            "\\n• Тип: одноразовое фото\\n\\nОбычные фото, видео и голосовые продолжают архивироваться как раньше.", env);
+        } else {
+          await notify("⚠️ Ошибка повторной отправки медиа:\\n" + errorText.slice(0, 1200), env);
+        }
       }
     }
   }
