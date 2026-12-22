@@ -643,16 +643,31 @@ async function saveMessage(m, env) {
     if (replyFileId) {
       const chatTitle = m.chat.title || (m.chat.username ? "@" + m.chat.username : String(m.chat.id));
       const replyText = m.text || m.caption || "[ответ без текста]";
+      const mediaObject = replied[replyMediaType === "photo" ? "photo" : replyMediaType];
+      const mediaItems = Array.isArray(mediaObject) ? mediaObject : (mediaObject ? [mediaObject] : []);
+      const diagnostic = {
+        reply_message_id: replied.message_id || null,
+        media_type: replyMediaType,
+        media_count: mediaItems.length,
+        file_id_present: Boolean(replyFileId),
+        file_id_length: replyFileId ? replyFileId.length : 0,
+        file_unique_id_present: mediaItems.some(x => Boolean(x.file_unique_id)),
+        file_sizes: mediaItems.map(x => x.file_size || null),
+        protected_content: Boolean(replied.has_protected_content || m.chat.has_protected_content),
+        reply_has_caption: Boolean(replied.caption),
+        reply_fields: Object.keys(replied).filter(k => ["photo","video","document","voice","audio","animation","video_note","sticker","has_protected_content"].includes(k))
+      };
       await notify("📌 ОТВЕТ НА СООБЩЕНИЕ С МЕДИА\\n\\n💬 Чат: " + chatTitle +
         "\\n👤 Кто ответил: " + s.name +
         "\\n\\nТекст ответа: " + replyText.slice(0, 1500) +
-        "\\n\\nПрикреплённое исходное медиа отправляю следующим сообщением.", env);
+        "\\n\\nДиагностика вложения:\\n" + JSON.stringify(diagnostic, null, 2), env);
       try {
         await sendArchivedMedia(env.ADMIN_ID, replyMediaType, replyFileId,
           "Медиа из сообщения, на которое ответили · " + chatTitle, env);
+        await notify("✅ Повторная отправка медиа прошла успешно.", env);
       } catch (error) {
         console.error("Replied media archive failed:", error);
-        await notify("⚠️ Telegram передал данные о вложении, но не удалось отправить его в архив.", env);
+        await notify("⚠️ Ошибка повторной отправки медиа:\\n" + String(error?.message || error).slice(0, 1200), env);
       }
     }
   }
