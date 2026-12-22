@@ -706,20 +706,24 @@ async function showWelcomeScreen(chatId,userId,env,messageId) {
   const days=Math.floor(remaining/86400000);
   const hours=Math.floor(remaining%86400000/3600000);
   const minutes=Math.floor(remaining%3600000/60000);
+  const me=await tg("getMe",{},env);
+  const botUrl="https://t.me/"+me.username;
   let accessText;
   if(status.permanent) accessText="♾ Бессрочный доступ активен";
   else if(status.active) accessText="✅ Подписка активна\nОсталось: "+days+" дн. "+hours+" ч. "+minutes+" мин.\nДействует до: "+new Date(status.until).toLocaleString("ru-RU",{timeZone:"UTC"});
   else accessText="⌛ Подписка не активна. Оформи её, чтобы пользоваться всеми функциями бота.";
   const text="👋 Добро пожаловать в TG Assistant!\n\n"+
-    "TG Assistant помогает сохранять доступную историю переписок Telegram Business и уведомляет, если собеседник изменяет или удаляет сообщения.\n\n"+
+    "TG Assistant сохраняет доступную историю переписок Telegram Business и уведомляет об изменении или удалении сообщений.\n\n"+
     accessText+"\n\n"+
-    "📲 Как подключить бота:\n"+
-    "1. Открой Telegram и перейди в Настройки → Telegram Business → Чат-боты.\n"+
-    "2. Найди и выбери TG Assistant.\n"+
-    "3. Предоставь необходимые разрешения на доступ к сообщениям.\n\n"+
-    "После подключения бот начнёт фиксировать доступные изменения и удаления сообщений.\n\n"+
-    "Управлять подпиской и приглашать друзей можно с помощью кнопок ниже.";
+    "📲 Подключение Telegram Business:\n"+
+    "1. Нажми «Открыть настройки Telegram Business».\n"+
+    "2. Перейди в раздел «Чат-боты» и выбери TG Assistant.\n"+
+    "3. Выбери чаты и разрешения, затем подтверди подключение.\n\n"+
+    "Важно: Telegram не позволяет подключить бота без подтверждения владельца аккаунта. После подтверждения бот начнёт получать доступные события и сообщения.\n\n"+
+    "Подпиской и реферальной программой можно управлять с помощью кнопок ниже.";
   const payload={chat_id:chatId,text,reply_markup:{inline_keyboard:[
+    [{text:"⚙️ Открыть настройки Telegram Business",url:"tg://settings/business"}],
+    [{text:"🤖 Открыть профиль TG Assistant",url:botUrl}],
     [{text:"👤 Личный кабинет",callback_data:"user:account"}],
     [{text:"👥 Рефералы",callback_data:"user:referrals"}],
     [{text:"🔄 Продлить подписку",callback_data:"subscription:renew"}]
