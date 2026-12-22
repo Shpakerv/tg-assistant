@@ -565,10 +565,15 @@ async function handleCallback(q, env) {
     await tg("answerCallbackQuery",{callback_query_id:q.id,text:"Доступ заблокирован администратором."},env);
     return;
   }
-  if (callbackData === "subscription:renew") {
-    await tg("answerCallbackQuery", { callback_query_id: q.id }, env);
+  if (callbackData === "user:account" || callbackData === "user:referrals" || callbackData === "subscription:renew") {
     const userId = String(q.from?.id || "");
-    if (!chatId || String(chatId) !== userId) return;
+    if (!chatId || String(chatId) !== userId) {
+      await tg("answerCallbackQuery", { callback_query_id: q.id, text: "Нет доступа." }, env);
+      return;
+    }
+    await tg("answerCallbackQuery", { callback_query_id: q.id }, env);
+    if (callbackData === "user:account") return showPersonalCabinet(chatId, userId, env, q.message.message_id);
+    if (callbackData === "user:referrals") return showReferral(chatId, userId, env, q.message.message_id);
     return showSubscription(chatId, userId, env);
   }
   if (callbackData.startsWith("subscription:buy:") || callbackData === "subscription:buy30") {
@@ -628,6 +633,7 @@ async function handleCallback(q, env) {
   if (q.data.startsWith("admin:permanent:")) {const p=q.data.split(":");return adminSetPermanent(chatId,p[2],p[3]==="on",env,messageId);}
   if (q.data.startsWith("admin:block:")) return setUserBlocked(chatId,q.data.split(":")[2],true,env,messageId);
   if (q.data.startsWith("admin:unblock:")) return setUserBlocked(chatId,q.data.split(":")[2],false,env,messageId);
+  if (q.data === "user:home") return showMenu(chatId, env, messageId);
   if (q.data === "menu:home") return showMenu(chatId, env, messageId);
   if (q.data === "menu:chats") return showChats(chatId, env, messageId);
   if (q.data.startsWith("chatpage:")) {
@@ -741,11 +747,36 @@ async function referralLink(userId,env) {
   const me=await tg("getMe",{},env);
   return "https://t.me/"+me.username+"?start=ref_"+encodeURIComponent(String(userId));
 }
-async function showReferral(chatId,userId,env) {
+async function showReferral(chatId,userId,env,messageId) {
   await ensureReferralTables(env);
   const link=await referralLink(userId,env);
   const stats=await env.DB.prepare("SELECT COUNT(*) total,SUM(CASE WHEN rewarded_at IS NOT NULL THEN 1 ELSE 0 END) rewarded FROM referrals WHERE inviter_user_id=?").bind(String(userId)).first();
-  await notify("🎁 Реферальная программа TG Assistant\n\nПриглашай друзей. После первой успешной оплаты приглашённым другом ты получишь +3 дня бесплатно.\n\nТвоя ссылка:\n"+link+"\n\nПриглашено: "+(stats?.total||0)+"\nБонус получен: "+(stats?.rewarded||0),env,chatId);
+  const payload={chat_id:chatId,text:"🎁 РЕФЕРАЛЬНАЯ ПРОГРАММА TG ASSISTANT\\n\\nПриглашай друзей. После первой успешной оплаты приглашённым другом ты получишь +3 дня бесплатно.\\n\\nТвоя ссылка:\\n"+link+"\\n\\nПриглашено: "+(stats?.total||0)+"\\nБонус получен: "+(stats?.rewarded||0),reply_markup:{inline_keyboard:[
+    [{text:"👤 Личный кабинет",callback_data:"user:account"}],
+    [{text:"🔄 Продлить подписку",callback_data:"subscription:renew"}],
+    [{text:"⬅️ Главное меню",callback_data:"user:home"}]
+  ]}};
+  if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
+}
+async function showPersonalCabinet(chatId,userId,env,messageId) {
+  const status=await subscriptionStatus(userId,env);
+  await ensurePaymentsTable(env);
+  await ensureReferralTables(env);
+  const [payments,spent,referrals]=await Promise.all([
+    env.DB.prepare("SELECT COUNT(*) n FROM subscription_payments WHERE telegram_user_id=?").bind(String(userId)).first(),
+    env.DB.prepare("SELECT COALESCE(SUM(total_amount),0) n FROM subscription_payments WHERE telegram_user_id=? AND currency='XTR'").bind(String(userId)).first(),
+    env.DB.prepare("SELECT COUNT(*) n FROM referrals WHERE inviter_user_id=?").bind(String(userId)).first()
+  ]);
+  const left=Math.max(0,status.until-Date.now());
+  const duration=status.permanent?"без ограничений":status.active?(Math.floor(left/86400000)+" дн. "+Math.floor(left%86400000/3600000)+" ч. "+Math.floor(left%3600000/60000)+" мин."):"доступ завершён";
+  const ending=status.permanent?"без ограничений":status.until?new Date(status.until).toLocaleString("ru-RU",{timeZone:"UTC"}):"не оформлялась";
+  const text="👤 ЛИЧНЫЙ КАБИНЕТ\\n\\nСтатус: "+(status.active?"✅ активна":"⌛ не активна")+"\\nОсталось: "+duration+"\\nОкончание: "+ending+"\\n\\n💳 Платежей: "+(payments?.n||0)+"\\n⭐ Потрачено: "+(spent?.n||0)+" Stars\\n👥 Приглашено друзей: "+(referrals?.n||0);
+  const payload={chat_id:chatId,text,reply_markup:{inline_keyboard:[
+    [{text:"🔄 Продлить подписку",callback_data:"subscription:renew"}],
+    [{text:"👥 Реферальная программа",callback_data:"user:referrals"}],
+    [{text:"⬅️ Главное меню",callback_data:"user:home"}]
+  ]}};
+  if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
 }
 
 async function ensurePaymentsTable(env) {
@@ -1108,7 +1139,11 @@ async function handleUpdate(u, env) {
             "\nТип: " + accessType + "\n\n")
           : "⏳ Твой пробный период завершён. Для продолжения работы обратись к администратору TG Assistant.\n\n") +
         "1. Открой настройки Telegram Business.\n2. Перейди в «Чат-боты» и выбери TG Assistant.\n3. Разреши доступ к нужным сообщениям.\n\nПроверить подписку: /subscription";
-      await notify(welcomeText, env, message.chat.id);
+      await tg("sendMessage", { chat_id: message.chat.id, text: welcomeText, reply_markup: { inline_keyboard: [
+        [{ text: "👤 Личный кабинет", callback_data: "user:account" }],
+        [{ text: "👥 Рефералы", callback_data: "user:referrals" }],
+        [{ text: "🔄 Продлить подписку", callback_data: "subscription:renew" }]
+      ] } }, env);
     }
     return;
   }
