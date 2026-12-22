@@ -5,10 +5,12 @@ export default {
       if (!env.ASSETS) return new Response("Mini App assets are not configured", { status: 503 });
       return env.ASSETS.fetch(new Request(new URL("/index.html", request.url).toString(), { method: "GET" }));
     }
-    if (request.method === "GET" && url.pathname.startsWith("/api/")) {
+    if (url.pathname.startsWith("/api/") && (request.method === "GET" || request.method === "POST")) {
       try {
         const user = await authorizeMiniApp(request, env);
-        const data = await miniAppApi(url, env, user);
+        const data = request.method === "POST"
+          ? await miniAppAction(url, request, env, user)
+          : await miniAppApi(url, env, user);
         return Response.json({ ok: true, data }, { headers: { "Cache-Control": "no-store" } });
       } catch (error) {
         return Response.json({ ok: false, error: error.message || "Request failed" }, { status: error.status || 400 });
@@ -69,6 +71,43 @@ async function authorizeMiniApp(request, env) {
   if (String(user.id) !== String(env.ADMIN_ID)) throw Object.assign(new Error("Доступ разрешён только администратору."), { status: 403 });
   return user;
 }
+async function miniAppAction(url, request, env, user) {
+  const path = url.pathname;
+  if (path === "/api/backup") {
+    const result = await createBackup(env);
+    return { message: "Резервная копия отправлена в Telegram.", rows: result.rows, sizeMb: result.sizeMb };
+  }
+  if (path === "/api/export") {
+    const body = await request.json().catch(() => ({}));
+    const chatId = String(body.chat_id || "");
+    if (!chatId) throw new Error("Не выбран чат для экспорта.");
+    const rows = await env.DB.prepare(`
+      SELECT m.sender_name,m.text,m.caption,m.media_type,m.is_deleted,m.message_date,m.message_id,
+        c.title,c.username
+      FROM messages m
+      LEFT JOIN chats c ON c.chat_id=m.chat_id
+      WHERE m.chat_id=?
+      ORDER BY m.message_date ASC LIMIT 10000
+    `).bind(chatId).all();
+    const items = rows.results || [];
+    if (!items.length) throw new Error("В этом чате пока нет сохранённых сообщений.");
+    const title = items[0].title || (items[0].username ? "@" + items[0].username : chatId);
+    const lines = ["TG Assistant — экспорт переписки","Чат: " + title,"ID чата: " + chatId,
+      "Сообщений в файле: " + items.length,"","========================================",""];
+    for (const m of items) {
+      const stamp = new Date(Number(m.message_date) * 1000).toLocaleString("ru-RU", { timeZone: "UTC" });
+      lines.push((m.is_deleted ? "[УДАЛЕНО] " : "") + stamp);
+      lines.push("Автор: " + (m.sender_name || "Неизвестен"));
+      lines.push("ID сообщения: " + m.message_id);
+      lines.push(m.text || m.caption || (m.media_type ? "[" + m.media_type + "]" : "[без текста]"));
+      lines.push("----------------------------------------","");
+    }
+    return { filename: "tg-assistant-chat-" + chatId.replace(/[^0-9-]/g,"") + ".txt",
+      title, count: items.length, content: "\uFEFF" + lines.join("\n") };
+  }
+  throw Object.assign(new Error("Действие не найдено."), { status: 404 });
+}
+
 async function miniAppApi(url, env, user) {
   const path = url.pathname;
   if (path === "/api/stats") {
