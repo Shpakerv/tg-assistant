@@ -57,7 +57,7 @@ async function authorizeMiniApp(request, env) {
   const entries = [];
   for (const [key, value] of params.entries()) if (key !== "hash") entries.push([key, value]);
   entries.sort((a,b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
-  const checkString = entries.map(([k,v]) => k + "=" + v).join("\\n");
+  const checkString = entries.map(([k,v]) => k + "=" + v).join("\n");
   const secret = await hmacSha256(new TextEncoder().encode("WebAppData"), env.BOT_TOKEN);
   const expected = hexOf(await hmacSha256(secret, checkString));
   if (expected.length !== hash.length || !crypto.subtle) throw Object.assign(new Error("Проверка Telegram не пройдена."), { status: 401 });
