@@ -1,7 +1,21 @@
 export default {
   async fetch(request, env) {
+    const url = new URL(request.url);
+    if (request.method === "GET" && (url.pathname === "/app" || url.pathname === "/app/")) {
+      if (!env.ASSETS) return new Response("Mini App assets are not configured", { status: 503 });
+      return env.ASSETS.fetch(new Request(new URL("/index.html", request.url), request));
+    }
+    if (request.method === "GET" && url.pathname.startsWith("/api/")) {
+      try {
+        const user = await authorizeMiniApp(request, env);
+        const data = await miniAppApi(url, env, user);
+        return Response.json({ ok: true, data }, { headers: { "Cache-Control": "no-store" } });
+      } catch (error) {
+        return Response.json({ ok: false, error: error.message || "Request failed" }, { status: error.status || 400 });
+      }
+    }
     if (request.method === "GET") {
-      return Response.json({ ok: true, service: "TG Assistant", status: "running" });
+      return Response.json({ ok: true, service: "TG Assistant", status: "running", app: "/app" });
     }
     if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
     if (!env.WEBHOOK_SECRET || request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET) {
@@ -25,6 +39,92 @@ export default {
     }
   }
 };
+
+
+async function hmacSha256(keyBytes, message) {
+  const key = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message)));
+}
+function hexOf(bytes) { return Array.from(bytes).map(b => b.toString(16).padStart(2, "0")).join(""); }
+async function authorizeMiniApp(request, env) {
+  const initData = request.headers.get("X-Telegram-Init-Data") || "";
+  if (!initData || !env.BOT_TOKEN || !env.ADMIN_ID) throw Object.assign(new Error("Открой приложение через Telegram-бота."), { status: 401 });
+  const params = new URLSearchParams(initData);
+  const hash = params.get("hash");
+  if (!hash) throw Object.assign(new Error("Не удалось проверить вход Telegram."), { status: 401 });
+  const entries = [];
+  for (const [key, value] of params.entries()) if (key !== "hash") entries.push([key, value]);
+  entries.sort((a,b) => a[0].localeCompare(b[0]));
+  const checkString = entries.map(([k,v]) => k + "=" + v).join("\\n");
+  const secret = await hmacSha256(new TextEncoder().encode("WebAppData"), env.BOT_TOKEN);
+  const expected = hexOf(await hmacSha256(secret, checkString));
+  if (expected.length !== hash.length || !crypto.subtle) throw Object.assign(new Error("Проверка Telegram не пройдена."), { status: 401 });
+  let diff = 0;
+  for (let i=0;i<hash.length;i++) diff |= hash.charCodeAt(i) ^ expected.charCodeAt(i);
+  if (diff !== 0) throw Object.assign(new Error("Недействительные данные Telegram."), { status: 401 });
+  const authDate = Number(params.get("auth_date") || 0);
+  if (!authDate || Math.floor(Date.now()/1000)-authDate > 86400) throw Object.assign(new Error("Сеанс устарел. Закрой и снова открой приложение."), { status: 401 });
+  let user;
+  try { user = JSON.parse(params.get("user") || "{}"); } catch { user = {}; }
+  if (String(user.id) !== String(env.ADMIN_ID)) throw Object.assign(new Error("Доступ разрешён только администратору."), { status: 403 });
+  return user;
+}
+async function miniAppApi(url, env, user) {
+  const path = url.pathname;
+  if (path === "/api/stats") {
+    const [messages, versions, deletions, chats, connections] = await Promise.all([
+      env.DB.prepare("SELECT COUNT(*) AS n FROM messages").first(),
+      env.DB.prepare("SELECT COUNT(*) AS n FROM message_versions").first(),
+      env.DB.prepare("SELECT COUNT(*) AS n FROM events WHERE event_type='deleted'").first(),
+      env.DB.prepare("SELECT COUNT(*) AS n FROM chats").first(),
+      env.DB.prepare("SELECT COUNT(*) AS n FROM business_connections WHERE is_enabled=1").first()
+    ]);
+    return { messages: messages?.n || 0, versions: versions?.n || 0, deletions: deletions?.n || 0, chats: chats?.n || 0, connections: connections?.n || 0 };
+  }
+  if (path === "/api/chats") {
+    const rows = await env.DB.prepare(`SELECT c.chat_id, c.title, c.username, c.last_seen_at, COUNT(m.message_id) AS message_count
+      FROM chats c LEFT JOIN messages m ON m.business_connection_id=c.business_connection_id AND m.chat_id=c.chat_id
+      GROUP BY c.business_connection_id,c.chat_id ORDER BY c.last_seen_at DESC LIMIT 100`).all();
+    return rows.results || [];
+  }
+  if (path === "/api/recent") {
+    const rows = await env.DB.prepare(`SELECT m.chat_id,m.message_id,m.sender_name,m.text,m.caption,m.media_type,m.is_deleted,m.message_date,c.title,c.username
+      FROM messages m LEFT JOIN chats c ON c.business_connection_id=m.business_connection_id AND c.chat_id=m.chat_id
+      ORDER BY m.created_at DESC LIMIT 50`).all();
+    return rows.results || [];
+  }
+  if (path === "/api/search") {
+    const q = (url.searchParams.get("q") || "").trim().slice(0,100);
+    if (!q) return [];
+    const p = "%" + q + "%";
+    const rows = await env.DB.prepare(`SELECT m.chat_id,m.message_id,m.sender_name,m.text,m.caption,m.media_type,m.is_deleted,m.message_date,c.title,c.username
+      FROM messages m LEFT JOIN chats c ON c.business_connection_id=m.business_connection_id AND c.chat_id=m.chat_id
+      WHERE m.text LIKE ? OR m.caption LIKE ? OR m.sender_name LIKE ? OR c.title LIKE ? OR c.username LIKE ?
+      ORDER BY m.message_date DESC LIMIT 50`).bind(p,p,p,p,p).all();
+    return rows.results || [];
+  }
+  if (path === "/api/conversation") {
+    const chatId = url.searchParams.get("chat_id");
+    const offset = Math.max(0, Math.min(100000, Number(url.searchParams.get("offset") || 0)));
+    if (!chatId) throw new Error("Не указан чат.");
+    const total = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE chat_id=?").bind(chatId).first();
+    const rows = await env.DB.prepare(`SELECT chat_id,message_id,sender_name,text,caption,media_type,is_deleted,message_date
+      FROM messages WHERE chat_id=? ORDER BY message_date DESC LIMIT 30 OFFSET ?`).bind(chatId,offset).all();
+    return { total: total?.n || 0, offset, messages: rows.results || [] };
+  }
+  if (path === "/api/history") {
+    const chatId=url.searchParams.get("chat_id"), messageId=url.searchParams.get("message_id");
+    if (!chatId || !messageId) throw new Error("Не указано сообщение.");
+    const current=await env.DB.prepare("SELECT sender_name,text,caption,media_type,is_deleted,message_date FROM messages WHERE chat_id=? AND message_id=? ORDER BY updated_at DESC LIMIT 1").bind(chatId,messageId).first();
+    const versions=await env.DB.prepare("SELECT text,caption,version_date FROM message_versions WHERE chat_id=? AND message_id=? ORDER BY version_date ASC").bind(chatId,messageId).all();
+    return { current: current || null, versions: versions.results || [] };
+  }
+  if (path === "/api/events") {
+    const rows=await env.DB.prepare(`SELECT event_type,event_date,details,chat_id,message_id FROM events ORDER BY event_date DESC LIMIT 100`).all();
+    return rows.results || [];
+  }
+  throw Object.assign(new Error("Раздел не найден."), { status: 404 });
+}
 
 async function createBackup(env) {
   const tableNames = ["business_connections", "chats", "messages", "message_versions", "events"];
@@ -158,6 +258,7 @@ async function notify(text, env) {
 
 function menuKeyboard() {
   return { inline_keyboard: [
+    [{ text: "🚀 Открыть TG Assistant", web_app: { url: "https://tg-assistant.loltop231234.workers.dev/app" } }],
     [{ text: "💬 Чаты", callback_data: "menu:chats" }, { text: "🕘 Последние сообщения", callback_data: "menu:recent" }],
     [{ text: "📊 Статистика", callback_data: "menu:stats" }, { text: "ℹ️ Помощь", callback_data: "menu:help" }],
     [{ text: "🔎 Поиск по архиву", callback_data: "menu:search" }]
