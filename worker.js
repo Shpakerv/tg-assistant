@@ -664,6 +664,7 @@ async function ensurePermanentAccessColumn(env) {
 async function ensureSubscription(userId, env) {
   const now = Date.now();
   await ensurePermanentAccessColumn(env);
+  await ensureReminderColumns(env);
   await env.DB.prepare("INSERT OR IGNORE INTO user_subscriptions (telegram_user_id, trial_started_at, trial_until, manual_until, created_at, updated_at) VALUES (?, ?, ?, NULL, ?, ?)")
     .bind(String(userId), now, now + TRIAL_MS, now, now).run();
   return env.DB.prepare("SELECT * FROM user_subscriptions WHERE telegram_user_id=?").bind(String(userId)).first();
