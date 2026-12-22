@@ -620,7 +620,7 @@ async function handleCallback(q, env) {
   }
   if (q.data === "user:home") {
     await tg("answerCallbackQuery", { callback_query_id: q.id }, env);
-    if (chatId && String(chatId) === callerId) return showMenu(chatId, env, q.message.message_id);
+    if (chatId && String(chatId) === callerId) return showWelcomeScreen(chatId,callerId,env,q.message.message_id);
     return;
   }
   if (!chatId || String(chatId) !== String(env.ADMIN_ID)) {
@@ -700,6 +700,33 @@ async function gateBusinessUpdate(update, env) {
   // controls access to notifications and viewing, not preservation of the archive.
   return true;
 }
+async function showWelcomeScreen(chatId,userId,env,messageId) {
+  const status=await subscriptionStatus(userId,env);
+  const remaining=Math.max(0,status.until-Date.now());
+  const days=Math.floor(remaining/86400000);
+  const hours=Math.floor(remaining%86400000/3600000);
+  const minutes=Math.floor(remaining%3600000/60000);
+  let accessText;
+  if(status.permanent) accessText="♾ Подписка: бессрочная";
+  else if(status.active) accessText="✅ Подписка активна\\nОсталось: "+days+" дн. "+hours+" ч. "+minutes+" мин.\\nДействует до: "+new Date(status.until).toLocaleString("ru-RU",{timeZone:"UTC"});
+  else accessText="⌛ Подписка не активна. Оформи её, чтобы пользоваться всеми возможностями бота.";
+  const text="👋 Добро пожаловать в TG Assistant!\\n\\n"+
+    "Бот сохраняет доступную историю переписок Telegram Business и сообщает, когда сообщения изменяют или удаляют.\\n\\n"+
+    accessText+"\\n\\n"+
+    "Чтобы подключить бота:\\n"+
+    "1. Открой настройки Telegram → Telegram Business → Чат-боты.\\n"+
+    "2. Выбери TG Assistant.\\n"+
+    "3. Разреши доступ к нужным сообщениям.\\n\\n"+
+    "Управление подпиской и приглашениями — кнопки ниже.";
+  const payload={chat_id:chatId,text,reply_markup:{inline_keyboard:[
+    [{text:"👤 Личный кабинет",callback_data:"user:account"}],
+    [{text:"👥 Рефералы",callback_data:"user:referrals"}],
+    [{text:"🔄 Продлить подписку",callback_data:"subscription:renew"}]
+  ]}};
+  if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}
+  else await tg("sendMessage",payload,env);
+}
+
 async function showSubscription(chatId, userId, env) {
   const status = await subscriptionStatus(userId, env);
   const remainingMs = Math.max(0, status.until - Date.now());
@@ -1127,27 +1154,7 @@ async function handleUpdate(u, env) {
           updated_at=excluded.updated_at
       `).bind(String(message.from.id), String(message.chat.id),
         message.from.username || null, message.from.first_name || null, now, now).run();
-      const sub = await ensureSubscription(message.from.id, env);
-      const until = subscriptionUntil(sub);
-      const permanent = Number(sub.permanent_access || 0) === 1;
-      const active = permanent || until > now;
-      const remainingMs = Math.max(0, until - now);
-      const days = Math.floor(remainingMs / 86400000);
-      const hours = Math.floor((remainingMs % 86400000) / 3600000);
-      const minutes = Math.floor((remainingMs % 3600000) / 60000);
-      const accessType = permanent ? "бессрочная подписка" : Number(sub.manual_until || 0) >= until ? "выдана администратором" : "пробный период";
-      const welcomeText = "👋 Добро пожаловать в TG Assistant!\n\n" +
-        (active
-          ? (permanent ? "♾ Бессрочная подписка активна.\nСрок действия: без ограничений.\n\n" : "✅ Подписка активна.\n⏳ Осталось: " + days + " дн. " + hours + " ч. " + minutes + " мин.\n" +
-            "Окончание: " + new Date(until).toLocaleString("ru-RU", { timeZone: "UTC" }) +
-            "\nТип: " + accessType + "\n\n")
-          : "⏳ Твой пробный период завершён. Для продолжения работы обратись к администратору TG Assistant.\n\n") +
-        "1. Открой настройки Telegram Business.\n2. Перейди в «Чат-боты» и выбери TG Assistant.\n3. Разреши доступ к нужным сообщениям.\n\nПроверить подписку: /subscription";
-      await tg("sendMessage", { chat_id: message.chat.id, text: welcomeText, reply_markup: { inline_keyboard: [
-        [{ text: "👤 Личный кабинет", callback_data: "user:account" }],
-        [{ text: "👥 Рефералы", callback_data: "user:referrals" }],
-        [{ text: "🔄 Продлить подписку", callback_data: "subscription:renew" }]
-      ] } }, env);
+      await showWelcomeScreen(message.chat.id,String(message.from.id),env);
     }
     return;
   }
