@@ -587,6 +587,29 @@ async function handleUpdate(u, env) {
   if (u.message?.chat?.type === "private") {
     const message = u.message;
     const command = (message.text || "").trim().split(/\s+/)[0];
+    if (command === "/testphoto") {
+      const row = await env.DB.prepare(`
+        SELECT m.media_type, m.file_id, m.caption, m.message_id
+        FROM messages m
+        JOIN business_connections bc ON bc.id=m.business_connection_id
+        WHERE bc.owner_user_id=? AND m.media_type='photo' AND m.file_id IS NOT NULL
+        ORDER BY m.message_date DESC LIMIT 1
+      `).bind(message.from.id).first();
+      if (!row) {
+        await notify("Не нашёл сохранённого фото для твоего аккаунта.", env, message.chat.id);
+        return;
+      }
+      try {
+        await sendArchivedMedia(message.chat.id, row.media_type, row.file_id,
+          "Диагностическая проверка сохранённого фото · сообщение #" + row.message_id, env);
+        await notify("✅ Telegram повторно отправил сохранённое фото. file_id доступен для отправки.", env, message.chat.id);
+      } catch (error) {
+        console.error("Test photo resend failed:", error);
+        await notify("❌ Telegram не разрешил повторно отправить это фото. Ответ API: " +
+          String(error?.message || error).slice(0, 700), env, message.chat.id);
+      }
+      return;
+    }
     if (command === "/start") {
       const now = Date.now();
       await env.DB.prepare(`
