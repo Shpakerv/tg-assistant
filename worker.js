@@ -641,10 +641,9 @@ async function gateBusinessUpdate(update, env) {
   if (String(connection.owner_user_id) === String(env.ADMIN_ID)) return true;
   const status = await subscriptionStatus(connection.owner_user_id, env);
   if (status.active) return true;
-  // Let edit and deletion events through for expired users so we can send
-  // a locked notification with a subscription button. Do not archive new content.
-  if (update.deleted_business_messages || update.edited_business_message) return true;
-  return false;
+  // Continue archiving Business messages for expired users. Subscription
+  // controls access to notifications and viewing, not preservation of the archive.
+  return true;
 }
 async function showSubscription(chatId, userId, env) {
   const status = await subscriptionStatus(userId, env);
@@ -937,6 +936,8 @@ async function editMessage(m, env) {
         text: "✏️ Сообщение было изменено.\n\nНажми «Показать сообщение», чтобы узнать о возможностях просмотра архива.",
         reply_markup: { inline_keyboard: [[{ text: "👁 Показать сообщение", callback_data: "lockedshow:" + m.chat.id + ":" + m.message_id }]] }
       }, env);
+      // Preserve the edited version and its previous text in message_versions.
+      await saveMessage(m, env);
       return;
     }
     if (old && (old.text !== (m.text || null) || old.caption !== (m.caption || null)) && hasKnownAuthor) {
