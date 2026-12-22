@@ -726,7 +726,7 @@ async function saveMessage(m, env) {
 
 async function handleSaveReply(m, env) {
   const commandText = [m.text || "", m.caption || ""].join(" ");
-  if (!/(^|\\s)#save(?:$|\\s)/i.test(commandText)) return;
+  if (!/(^|\s)#save(?:$|\s)/i.test(commandText)) return;
 
   const reply = m.reply_to_message;
   if (!reply) {
