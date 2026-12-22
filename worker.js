@@ -656,11 +656,33 @@ async function editMessage(m, env) {
   }
   await saveMessage(m, env);
 }
+async function sendArchivedMedia(chatId, mediaType, fileId, caption, env) {
+  if (!fileId) return false;
+  const methods = {
+    photo: ["sendPhoto", "photo"],
+    voice: ["sendVoice", "voice"],
+    video_note: ["sendVideoNote", "video_note"],
+    video: ["sendVideo", "video"],
+    audio: ["sendAudio", "audio"],
+    document: ["sendDocument", "document"],
+    animation: ["sendAnimation", "animation"],
+    sticker: ["sendSticker", "sticker"]
+  };
+  const entry = methods[mediaType];
+  if (!entry) return false;
+  const payload = { chat_id: chatId, [entry[1]]: fileId };
+  if (mediaType !== "video_note" && mediaType !== "sticker" && caption) {
+    payload.caption = caption.slice(0, 1000);
+  }
+  await tg(entry[0], payload, env);
+  return true;
+}
+
 async function deleteMessages(d, env) {
   for (const id of d.message_ids || []) {
     const key = [d.business_connection_id, d.chat.id, id];
     const old = await env.DB.prepare(`
-      SELECT sender_name, text, caption, media_type FROM messages
+      SELECT sender_name, text, caption, media_type, file_id FROM messages
       WHERE business_connection_id=? AND chat_id=? AND message_id=?
     `).bind(...key).first();
     await env.DB.prepare(`
@@ -675,5 +697,13 @@ async function deleteMessages(d, env) {
     await notify("🗑 УДАЛЕНО СООБЩЕНИЕ\n\n💬 Чат: " + chat +
       "\n👤 Автор: " + (old?.sender_name || "Неизвестен") +
       "\n\nСОДЕРЖИМОЕ:\n" + (old ? (old.text || old.caption || "[" + (old.media_type || "вложение") + "]") : "Предварительная копия не найдена."), env);
+    if (old?.file_id && old?.media_type) {
+      try {
+        await sendArchivedMedia(env.ADMIN_ID, old.media_type, old.file_id, old.caption, env);
+      } catch (error) {
+        console.error("Archived media delivery failed:", error);
+        await notify("⚠️ Медиафайл был сохранён, но Telegram не смог повторно отправить его. Возможно, файл недоступен или срок его хранения истёк.", env);
+      }
+    }
   }
 }
