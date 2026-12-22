@@ -15,7 +15,47 @@ export default {
       return new Response("Internal error", { status: 500 });
     }
   }
+  ,
+  async scheduled(controller, env, ctx) {
+    try {
+      await createBackup(env);
+    } catch (error) {
+      console.error("Scheduled backup failed:", error);
+      await notify("⚠️ Автоматическая резервная копия не создана: " + (error.message || error), env);
+    }
+  }
 };
+
+async function createBackup(env) {
+  const tableNames = ["business_connections", "chats", "messages", "message_versions", "events"];
+  const backup = {
+    service: "TG Assistant",
+    format_version: 1,
+    created_at: new Date().toISOString(),
+    tables: {}
+  };
+  for (const table of tableNames) {
+    const result = await env.DB.prepare("SELECT * FROM " + table).all();
+    backup.tables[table] = result.results || [];
+  }
+  const json = JSON.stringify(backup, null, 2);
+  const bytes = new TextEncoder().encode(json);
+  const sizeMb = bytes.length / (1024 * 1024);
+  if (sizeMb > 45) throw new Error("Резервная копия больше 45 МБ (" + sizeMb.toFixed(1) + " МБ).");
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const form = new FormData();
+  form.append("chat_id", String(env.ADMIN_ID));
+  form.append("caption", "🛡 Резервная копия TG Assistant\nСоздана: " + backup.created_at +
+    "\nРазмер: " + sizeMb.toFixed(2) + " МБ");
+  form.append("document", new Blob([bytes], { type: "application/json" }), "tg-assistant-backup-" + stamp + ".json");
+  const response = await fetch("https://api.telegram.org/bot" + env.BOT_TOKEN + "/sendDocument", {
+    method: "POST",
+    body: form
+  });
+  const result = await response.json();
+  if (!result.ok) throw new Error(result.description || "Не удалось отправить резервную копию");
+  return { rows: Object.fromEntries(tableNames.map(name => [name, backup.tables[name].length])), sizeMb };
+}
 
 async function tg(method, payload, env) {
   const r = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`, {
@@ -339,6 +379,17 @@ async function handleUpdate(u, env) {
     const command = messageText.split(" ")[0];
     if (command === "/start" || command === "/menu") await showMenu(u.message.chat.id, env);
     if (command === "/status") await notify("TG Assistant работает. D1 подключена.", env);
+    if (command === "/backup") {
+      try {
+        const result = await createBackup(env);
+        await notify("✅ Резервная копия отправлена.\\n" +
+          Object.entries(result.rows).map(([name, count]) => name + ": " + count).join("\\n") +
+          "\\nРазмер: " + result.sizeMb.toFixed(2) + " МБ", env);
+      } catch (error) {
+        console.error("Manual backup failed:", error);
+        await notify("⚠️ Ошибка резервного копирования: " + (error.message || error), env);
+      }
+    }
     if (command === "/help") await notify("Используй /menu для панели управления архивом. Бот сохраняет только доступные ему сообщения и события Telegram Business. Защищённые одноразовые медиа не обходятся.", env);
     if (command === "/chats") await showChats(u.message.chat.id, env, null);
     if (command === "/stats") await showStats(u.message.chat.id, env, null);
