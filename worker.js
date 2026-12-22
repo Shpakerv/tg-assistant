@@ -288,7 +288,8 @@ function menuKeyboard() {
     [{ text: "🚀 Открыть TG Assistant", web_app: { url: "https://tg-assistant.loltop231234.workers.dev/app" } }],
     [{ text: "💬 Чаты", callback_data: "menu:chats" }, { text: "🕘 Последние сообщения", callback_data: "menu:recent" }],
     [{ text: "📊 Статистика", callback_data: "menu:stats" }, { text: "ℹ️ Помощь", callback_data: "menu:help" }],
-    [{ text: "🔎 Поиск по архиву", callback_data: "menu:search" }]
+    [{ text: "🔎 Поиск по архиву", callback_data: "menu:search" }],
+    [{ text: "🛠 Админ-панель", callback_data: "menu:admin" }]
   ] };
 }
 
@@ -604,6 +605,14 @@ async function handleCallback(q, env) {
   }
   await tg("answerCallbackQuery", { callback_query_id: q.id }, env);
   const messageId = q.message.message_id;
+  if (q.data === "menu:admin") return showAdminPanel(chatId,env,messageId);
+  if (q.data.startsWith("admin:users:")) return showAdminUsers(chatId,env,messageId,Number(q.data.split(":")[2])||0);
+  if (q.data.startsWith("admin:payments:")) return showAdminPayments(chatId,env,messageId,Number(q.data.split(":")[2])||0);
+  if (q.data === "admin:stats") return showAdminStats(chatId,env,messageId);
+  if (q.data.startsWith("admin:user:")) return showAdminUser(chatId,q.data.split(":")[2],env,messageId);
+  if (q.data.startsWith("admin:grant:")) {const p=q.data.split(":");return adminGrantDays(chatId,p[2],Number(p[3]),env,messageId);}
+  if (q.data.startsWith("admin:block:")) return setUserBlocked(chatId,q.data.split(":")[2],true,env,messageId);
+  if (q.data.startsWith("admin:unblock:")) return setUserBlocked(chatId,q.data.split(":")[2],false,env,messageId);
   if (q.data === "menu:home") return showMenu(chatId, env, messageId);
   if (q.data === "menu:chats") return showChats(chatId, env, messageId);
   if (q.data.startsWith("chatpage:")) {
@@ -744,6 +753,102 @@ async function findUserByUsername(username, env) {
   ).bind(clean).first();
 }
 
+
+async function ensureAdminTables(env) {
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS blocked_users (telegram_user_id TEXT PRIMARY KEY, blocked_at INTEGER NOT NULL, reason TEXT, blocked_by TEXT NOT NULL)").run();
+}
+async function isUserBlocked(id,env) {
+  await ensureAdminTables(env);
+  return Boolean(await env.DB.prepare("SELECT 1 FROM blocked_users WHERE telegram_user_id=?").bind(String(id)).first());
+}
+async function showAdminPanel(chatId,env,messageId) {
+  await ensureAdminTables(env);
+  const [u,a,b,r,p,d,m]=await Promise.all([
+    env.DB.prepare("SELECT COUNT(*) n FROM bot_users").first(),
+    env.DB.prepare("SELECT COUNT(*) n FROM user_subscriptions WHERE MAX(COALESCE(trial_until,0),COALESCE(manual_until,0))>?").bind(Date.now()).first(),
+    env.DB.prepare("SELECT COUNT(*) n FROM blocked_users").first(),
+    env.DB.prepare("SELECT COALESCE(SUM(total_amount),0) n FROM subscription_payments WHERE currency='XTR'").first(),
+    env.DB.prepare("SELECT COUNT(*) n FROM subscription_payments").first(),
+    env.DB.prepare("SELECT COUNT(*) n FROM bot_users WHERE created_at>=?").bind(Date.now()-86400000).first(),
+    env.DB.prepare("SELECT COUNT(*) n FROM bot_users WHERE created_at>=?").bind(Date.now()-2592000000).first()
+  ]);
+  const text="🛠 АДМИН-ПАНЕЛЬ\n\n👥 Пользователей: "+(u?.n||0)+"\n✅ Активных подписок: "+(a?.n||0)+"\n⛔ Заблокировано: "+(b?.n||0)+"\n⭐ Выручка: "+(r?.n||0)+" Stars\n💳 Платежей: "+(p?.n||0)+"\n🆕 Новых за сутки: "+(d?.n||0)+"\n📅 Новых за месяц: "+(m?.n||0);
+  const payload={chat_id:chatId,text,reply_markup:{inline_keyboard:[
+    [{text:"👥 Все пользователи",callback_data:"admin:users:0"}],
+    [{text:"💳 История платежей",callback_data:"admin:payments:0"}],
+    [{text:"📈 Выручка и подписки",callback_data:"admin:stats"}],
+    [{text:"⬅️ В меню",callback_data:"menu:home"}]
+  ]}};
+  if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
+}
+async function showAdminUsers(chatId,env,messageId,offset=0) {
+  await ensureAdminTables(env); const limit=8;
+  const total=await env.DB.prepare("SELECT COUNT(*) n FROM bot_users").first();
+  const r=await env.DB.prepare(`SELECT u.telegram_user_id,u.username,u.first_name,MAX(COALESCE(s.trial_until,0),COALESCE(s.manual_until,0)) access_until,b.telegram_user_id blocked_id
+    FROM bot_users u LEFT JOIN user_subscriptions s ON s.telegram_user_id=u.telegram_user_id
+    LEFT JOIN blocked_users b ON b.telegram_user_id=u.telegram_user_id
+    ORDER BY u.created_at DESC LIMIT ? OFFSET ?`).bind(limit,offset).all();
+  const items=r.results||[], kb=items.map(x=>[{text:(x.blocked_id?"⛔ ":Number(x.access_until)>Date.now()?"✅ ":"⌛ ")+(x.first_name||x.username||x.telegram_user_id).toString().slice(0,30)+(x.username?" · @"+x.username:""),callback_data:"admin:user:"+x.telegram_user_id}]);
+  const nav=[];if(offset>0)nav.push({text:"⬅️",callback_data:"admin:users:"+Math.max(0,offset-limit)});if(offset+limit<Number(total?.n||0))nav.push({text:"➡️",callback_data:"admin:users:"+(offset+limit)});if(nav.length)kb.push(nav);
+  kb.push([{text:"⬅️ Админ-панель",callback_data:"menu:admin"}]);
+  const payload={chat_id:chatId,text:"👥 ПОЛЬЗОВАТЕЛИ · "+(offset+1)+"–"+Math.min(offset+items.length,Number(total?.n||0))+" из "+(total?.n||0)+"\nВыбери пользователя:",reply_markup:{inline_keyboard:kb}};
+  if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
+}
+async function showAdminUser(chatId,id,env,messageId) {
+  await ensureAdminTables(env);
+  const u=await env.DB.prepare(`SELECT u.*,s.trial_until,s.manual_until,b.telegram_user_id blocked_id FROM bot_users u
+    LEFT JOIN user_subscriptions s ON s.telegram_user_id=u.telegram_user_id
+    LEFT JOIN blocked_users b ON b.telegram_user_id=u.telegram_user_id WHERE u.telegram_user_id=?`).bind(String(id)).first();
+  if(!u)return editPanel(chatId,messageId,"Пользователь не найден.",env);
+  const until=Math.max(Number(u.trial_until||0),Number(u.manual_until||0));
+  const pay=await env.DB.prepare("SELECT COUNT(*) n,COALESCE(SUM(total_amount),0) amount FROM subscription_payments WHERE telegram_user_id=? AND currency='XTR'").bind(String(id)).first();
+  const name=[u.first_name,u.username?"@"+u.username:""].filter(Boolean).join(" ");
+  const text="👤 ПОЛЬЗОВАТЕЛЬ\n\n"+(name||"Без имени")+"\nID: "+id+"\nРегистрация: "+new Date(Number(u.created_at||0)).toLocaleString("ru-RU",{timeZone:"UTC"})+"\nПодписка: "+(until>Date.now()?"✅ активна":"⌛ завершена")+"\nДоступ до: "+(until?new Date(until).toLocaleString("ru-RU",{timeZone:"UTC"}):"не выдавался")+"\nОплачено: "+(pay?.amount||0)+" Stars · платежей: "+(pay?.n||0)+"\nБлокировка: "+(u.blocked_id?"⛔ да":"нет");
+  const kb=[
+    [{text:"+7 дней",callback_data:"admin:grant:"+id+":7"},{text:"+15 дней",callback_data:"admin:grant:"+id+":15"},{text:"+30 дней",callback_data:"admin:grant:"+id+":30"}],
+    [u.blocked_id?{text:"🔓 Разблокировать",callback_data:"admin:unblock:"+id}:{text:"⛔ Заблокировать",callback_data:"admin:block:"+id}],
+    [{text:"⬅️ К пользователям",callback_data:"admin:users:0"}]
+  ];
+  const payload={chat_id:chatId,text,reply_markup:{inline_keyboard:kb}};
+  if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
+}
+async function setUserBlocked(chatId,id,blocked,env,messageId) {
+  await ensureAdminTables(env);
+  const u=await env.DB.prepare("SELECT private_chat_id FROM bot_users WHERE telegram_user_id=?").bind(String(id)).first();
+  if(!u)return editPanel(chatId,messageId,"Пользователь не найден.",env);
+  if(blocked)await env.DB.prepare("INSERT OR REPLACE INTO blocked_users VALUES (?,?,?,?)").bind(String(id),Date.now(),"Блокировка администратором",String(env.ADMIN_ID)).run();
+  else await env.DB.prepare("DELETE FROM blocked_users WHERE telegram_user_id=?").bind(String(id)).run();
+  if(u.private_chat_id)await notify(blocked?"⛔ Доступ к TG Assistant заблокирован администратором.":"🔓 Доступ к TG Assistant восстановлен.",env,u.private_chat_id);
+  await showAdminUser(chatId,id,env,messageId);
+}
+async function adminGrantDays(chatId,id,days,env,messageId) {
+  const u=await env.DB.prepare("SELECT private_chat_id FROM bot_users WHERE telegram_user_id=?").bind(String(id)).first();
+  if(!u)return editPanel(chatId,messageId,"Пользователь не найден.",env);
+  const now=Date.now(),s=await ensureSubscription(id,env),until=Math.max(now,subscriptionUntil(s))+days*86400000;
+  await env.DB.prepare("UPDATE user_subscriptions SET manual_until=?,expired_notice_sent_at=NULL,updated_at=? WHERE telegram_user_id=?").bind(until,now,String(id)).run();
+  if(u.private_chat_id)await notify("🎁 Тебе выдано "+days+" дополнительных дней TG Assistant.\nДоступ до: "+new Date(until).toLocaleString("ru-RU",{timeZone:"UTC"}),env,u.private_chat_id);
+  await showAdminUser(chatId,id,env,messageId);
+}
+async function showAdminPayments(chatId,env,messageId,offset=0) {
+  await ensurePaymentsTable(env);const limit=8,total=await env.DB.prepare("SELECT COUNT(*) n FROM subscription_payments").first();
+  const r=await env.DB.prepare(`SELECT p.*,u.username,u.first_name FROM subscription_payments p LEFT JOIN bot_users u ON u.telegram_user_id=p.telegram_user_id ORDER BY p.created_at DESC LIMIT ? OFFSET ?`).bind(limit,offset).all();
+  const items=r.results||[],body=items.map((p,i)=>(offset+i+1)+". "+(p.first_name||"Пользователь")+(p.username?" (@"+p.username+")":"")+"\n   "+p.total_amount+" "+p.currency+" · "+new Date(Number(p.created_at)).toLocaleString("ru-RU",{timeZone:"UTC"})+"\n   ID: "+p.telegram_user_id).join("\n\n");
+  const kb=[],nav=[];if(offset>0)nav.push({text:"⬅️",callback_data:"admin:payments:"+Math.max(0,offset-limit)});if(offset+limit<Number(total?.n||0))nav.push({text:"➡️",callback_data:"admin:payments:"+(offset+limit)});if(nav.length)kb.push(nav);kb.push([{text:"⬅️ Админ-панель",callback_data:"menu:admin"}]);
+  const payload={chat_id:chatId,text:"💳 ИСТОРИЯ ПЛАТЕЖЕЙ · "+(total?.n||0)+"\n\n"+(body||"Платежей пока нет."),reply_markup:{inline_keyboard:kb}};
+  if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
+}
+async function showAdminStats(chatId,env,messageId) {
+  const [rev,users,day,month,active,expired]=await Promise.all([
+    env.DB.prepare("SELECT COALESCE(SUM(total_amount),0) n FROM subscription_payments WHERE currency='XTR'").first(),
+    env.DB.prepare("SELECT COUNT(*) n FROM bot_users").first(),
+    env.DB.prepare("SELECT COUNT(*) n FROM bot_users WHERE created_at>=?").bind(Date.now()-86400000).first(),
+    env.DB.prepare("SELECT COUNT(*) n FROM bot_users WHERE created_at>=?").bind(Date.now()-2592000000).first(),
+    env.DB.prepare("SELECT COUNT(*) n FROM user_subscriptions WHERE MAX(COALESCE(trial_until,0),COALESCE(manual_until,0))>?").bind(Date.now()).first(),
+    env.DB.prepare("SELECT COUNT(*) n FROM user_subscriptions WHERE MAX(COALESCE(trial_until,0),COALESCE(manual_until,0))<=?").bind(Date.now()).first()
+  ]);
+  return editPanel(chatId,messageId,"📈 ВЫРУЧКА И РЕГИСТРАЦИИ\n\n⭐ Выручка: "+(rev?.n||0)+" Stars\n👥 Пользователей: "+(users?.n||0)+"\n🆕 За сутки: "+(day?.n||0)+"\n📅 За 30 дней: "+(month?.n||0)+"\n\n✅ Активных подписок: "+(active?.n||0)+"\n⌛ Завершённых подписок: "+(expired?.n||0),env);
+}
+
 async function handleSubscriptionCommand(message, env, command, args) {
   const chatId = message.chat.id;
   const userId = String(message.from.id);
@@ -752,6 +857,20 @@ async function handleSubscriptionCommand(message, env, command, args) {
     return true;
   }
   if (userId !== String(env.ADMIN_ID)) return false;
+  if (command === "/admin") { await showAdminPanel(chatId,env); return true; }
+  if (command === "/payments") { await showAdminPayments(chatId,env); return true; }
+  if (command === "/revenue" || command === "/growth") { await showAdminStats(chatId,env); return true; }
+  if (command === "/block" || command === "/unblock") {
+    const username=args[0];
+    if(!username || !/^@?[a-zA-Z0-9_]{5,32}$/.test(username)){await notify("Формат: "+command+" @username",env,chatId);return true;}
+    const target=await findUserByUsername(username,env);
+    if(!target){await notify("Пользователь не найден. Он должен запустить /start.",env,chatId);return true;}
+    await ensureAdminTables(env);
+    if(command==="/block")await env.DB.prepare("INSERT OR REPLACE INTO blocked_users VALUES (?,?,?,?)").bind(String(target.telegram_user_id),Date.now(),"Блокировка администратором",String(env.ADMIN_ID)).run();
+    else await env.DB.prepare("DELETE FROM blocked_users WHERE telegram_user_id=?").bind(String(target.telegram_user_id)).run();
+    if(target.private_chat_id)await notify(command==="/block"?"⛔ Доступ заблокирован администратором.":"🔓 Доступ восстановлен.",env,target.private_chat_id);
+    await notify(command==="/block"?"Пользователь заблокирован.":"Пользователь разблокирован.",env,chatId);return true;
+  }
   if (command === "/users") {
     const rows = await env.DB.prepare("SELECT u.telegram_user_id, u.username, u.first_name, s.trial_until, s.manual_until FROM bot_users u LEFT JOIN user_subscriptions s ON s.telegram_user_id=u.telegram_user_id ORDER BY u.created_at DESC LIMIT 50").all();
     const users = rows.results || [];
@@ -824,6 +943,9 @@ async function handleUpdate(u, env) {
   if (u.message?.chat?.type === "private") {
     const message = u.message;
     if (message.successful_payment) return handleSuccessfulPayment(message, env);
+    if (String(message.from.id) !== String(env.ADMIN_ID) && await isUserBlocked(message.from.id,env)) {
+      await notify("⛔ Твой доступ к TG Assistant заблокирован администратором.",env,message.chat.id); return;
+    }
     const command = (message.text || "").trim().split(/\s+/)[0].split("@")[0];
     const args = (message.text || "").trim().split(/\s+/).slice(1);
     if (await handleSubscriptionCommand(message, env, command, args)) return;
