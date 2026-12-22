@@ -735,9 +735,11 @@ async function deleteMessages(d, env) {
       "SELECT user_chat_id FROM business_connections WHERE id=? AND is_enabled=1"
     ).bind(d.business_connection_id).first();
     const ownerChatId = connection?.user_chat_id;
-    await notify("🗑 УДАЛЕНО СООБЩЕНИЕ\n\n💬 Чат: " + chat +
-      "\n👤 Автор: " + (old?.sender_name || "Неизвестен") +
-      "\n\nСОДЕРЖИМОЕ:\n" + (old ? (old.text || old.caption || "[" + (old.media_type || "вложение") + "]") : "Предварительная копия не найдена."), env, ownerChatId);
+    if (ownerChatId) {
+      await notify("🗑 УДАЛЕНО СООБЩЕНИЕ\n\n💬 Чат: " + chat +
+        "\n👤 Автор: " + (old?.sender_name || "Неизвестен") +
+        "\n\nСОДЕРЖИМОЕ:\n" + (old ? (old.text || old.caption || "[" + (old.media_type || "вложение") + "]") : "Предварительная копия не найдена."), env, ownerChatId);
+    }
     if (ownerChatId && old?.file_id && old?.media_type) {
       try {
         await sendArchivedMedia(ownerChatId, old.media_type, old.file_id, old.caption, env);
