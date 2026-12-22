@@ -99,7 +99,7 @@ async function validateBackupForRestore(backup, env) {
       }
     }
   }
-  if (rowCount > 1500) throw new Error("В копии " + rowCount + " записей. Пока безопасно восстанавливаются копии до 1500 записей за один запуск.");
+  if (rowCount > 500) throw new Error("В копии " + rowCount + " записей. Пока безопасно восстанавливаются копии до 500 записей за один запуск.");
   return { schemas, rowCount };
 }
 
