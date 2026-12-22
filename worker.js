@@ -636,61 +636,6 @@ async function saveMessage(m, env) {
   `).bind(m.business_connection_id, m.chat.id, m.message_id, s.id, s.name, m.date,
     m.text || null, m.caption || null, type, fileId, now, now).run();
 
-  // If a user replies to a message containing media, archive the replied-to media too.
-  const replied = m.reply_to_message;
-  if (replied) {
-    const [replyMediaType, replyFileId] = mediaOf(replied);
-    if (replyFileId) {
-      const chatTitle = m.chat.title || (m.chat.username ? "@" + m.chat.username : String(m.chat.id));
-      const replyText = m.text || m.caption || "[ответ без текста]";
-      const mediaObject = replied[replyMediaType === "photo" ? "photo" : replyMediaType];
-      const mediaItems = Array.isArray(mediaObject) ? mediaObject : (mediaObject ? [mediaObject] : []);
-      const diagnostic = {
-        reply_message_id: replied.message_id || null,
-        media_type: replyMediaType,
-        media_count: mediaItems.length,
-        file_id_present: Boolean(replyFileId),
-        file_id_length: replyFileId ? replyFileId.length : 0,
-        file_unique_id_present: mediaItems.some(x => Boolean(x.file_unique_id)),
-        file_sizes: mediaItems.map(x => x.file_size || null),
-        protected_content: Boolean(replied.has_protected_content || m.chat.has_protected_content),
-        reply_has_caption: Boolean(replied.caption),
-        reply_fields: Object.keys(replied).filter(k => ["photo","video","document","voice","audio","animation","video_note","sticker","has_protected_content"].includes(k))
-      };
-      await notify("📌 ОТВЕТ НА СООБЩЕНИЕ С МЕДИА\\n\\n💬 Чат: " + chatTitle +
-        "\\n👤 Кто ответил: " + s.name +
-        "\\n\\nТекст ответа: " + replyText.slice(0, 1500) +
-        "\\n\\nДиагностика вложения:\\n" + JSON.stringify(diagnostic, null, 2), env);
-      try {
-        await sendArchivedMedia(env.ADMIN_ID, replyMediaType, replyFileId,
-          "Медиа из сообщения, на которое ответили · " + chatTitle, env);
-        await notify("✅ Повторная отправка медиа прошла успешно.", env);
-      } catch (error) {
-        console.error("Replied media archive failed:", error);
-        const errorText = String(error?.message || error);
-        if (/SelfDestructingPhoto/i.test(errorText)) {
-          const metadata = {
-            reason: "Telegram marked this attachment as a self-destructing photo and does not allow it to be resent as a regular photo.",
-            reply_message_id: replied.message_id || null,
-            media_type: replyMediaType,
-            author: s.name,
-            detected_at: new Date().toISOString()
-          };
-          await env.DB.prepare(`
-            INSERT INTO events (business_connection_id, chat_id, message_id, event_type, event_date, details, notified)
-            VALUES (?, ?, ?, 'self_destructing_media_unavailable', ?, ?, 1)
-          `).bind(m.business_connection_id, m.chat.id, replied.message_id || m.message_id,
-            Date.now(), JSON.stringify(metadata)).run();
-          await notify("🔒 Telegram распознал вложение как одноразовое фото.\\n\\nСамо изображение недоступно для повторной отправки: Telegram запрещает использовать его как обычное фото.\\n\\n📌 Сохранены только сведения о событии:\\n• Чат: " + chatTitle +
-            "\\n• Кто ответил: " + s.name +
-            "\\n• ID исходного сообщения: " + (replied.message_id || "не передан") +
-            "\\n• Тип: одноразовое фото\\n\\nОбычные фото, видео и голосовые продолжают архивироваться как раньше.", env);
-        } else {
-          await notify("⚠️ Ошибка повторной отправки медиа:\\n" + errorText.slice(0, 1200), env);
-        }
-      }
-    }
-  }
 }
 
 async function editMessage(m, env) {
