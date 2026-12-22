@@ -816,7 +816,8 @@ async function showAdminUser(chatId,id,env,messageId) {
     LEFT JOIN user_subscriptions s ON s.telegram_user_id=u.telegram_user_id
     LEFT JOIN blocked_users b ON b.telegram_user_id=u.telegram_user_id WHERE u.telegram_user_id=?`).bind(String(id)).first();
   if(!u)return editPanel(chatId,messageId,"Пользователь не найден.",env);
-  const until=Math.max(Number(u.trial_until||0),Number(u.manual_until||0));\n  const permanent=Number(u.permanent_access||0)===1;
+  const until=Math.max(Number(u.trial_until||0),Number(u.manual_until||0));
+  const permanent=Number(u.permanent_access||0)===1;
   const pay=await env.DB.prepare("SELECT COUNT(*) n,COALESCE(SUM(total_amount),0) amount FROM subscription_payments WHERE telegram_user_id=? AND currency='XTR'").bind(String(id)).first();
   const name=[u.first_name,u.username?"@"+u.username:""].filter(Boolean).join(" ");
   const text="👤 ПОЛЬЗОВАТЕЛЬ\n\n"+(name||"Без имени")+"\nID: "+id+"\nРегистрация: "+new Date(Number(u.created_at||0)).toLocaleString("ru-RU",{timeZone:"UTC"})+"\nПодписка: "+(permanent?"♾ бессрочная":until>Date.now()?"✅ активна":"⌛ завершена")+"\nДоступ до: "+(permanent?"без ограничений":until?new Date(until).toLocaleString("ru-RU",{timeZone:"UTC"}):"не выдавался")+"\nОплачено: "+(pay?.amount||0)+" Stars · платежей: "+(pay?.n||0)+"\nБлокировка: "+(u.blocked_id?"⛔ да":"нет");
@@ -1018,7 +1019,8 @@ async function handleUpdate(u, env) {
         message.from.username || null, message.from.first_name || null, now, now).run();
       const sub = await ensureSubscription(message.from.id, env);
       const until = subscriptionUntil(sub);
-      const permanent = Number(sub.permanent_access || 0) === 1;\n      const active = permanent || until > now;
+      const permanent = Number(sub.permanent_access || 0) === 1;
+      const active = permanent || until > now;
       const remainingMs = Math.max(0, until - now);
       const days = Math.floor(remainingMs / 86400000);
       const hours = Math.floor((remainingMs % 86400000) / 3600000);
