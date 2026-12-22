@@ -641,9 +641,9 @@ async function gateBusinessUpdate(update, env) {
   if (String(connection.owner_user_id) === String(env.ADMIN_ID)) return true;
   const status = await subscriptionStatus(connection.owner_user_id, env);
   if (status.active) return true;
-  // Deletion events still pass through so the user can see who deleted a message.
-  // The message contents remain locked until the subscription is active.
-  if (update.deleted_business_messages) return true;
+  // Let edit and deletion events through for expired users so we can send
+  // a locked notification with a subscription button. Do not archive new content.
+  if (update.deleted_business_messages || update.edited_business_message) return true;
   return false;
 }
 async function showSubscription(chatId, userId, env) {
@@ -736,6 +736,7 @@ async function handleSubscriptionCommand(message, env, command, args) {
 }
 
 async function handleUpdate(u, env) {
+  if (u.callback_query) return handleCallback(u.callback_query, env);
   if (u.message?.chat?.type === "private") {
     const message = u.message;
     const command = (message.text || "").trim().split(/\s+/)[0].split("@")[0];
@@ -912,29 +913,40 @@ async function editMessage(m, env) {
     SELECT sender_id, text, caption, sender_name FROM messages
     WHERE business_connection_id=? AND chat_id=? AND message_id=?
   `).bind(...key).first();
+  const connection = await env.DB.prepare(
+    "SELECT owner_user_id, user_chat_id FROM business_connections WHERE id=? AND is_enabled=1"
+  ).bind(m.business_connection_id).first();
+  const status = connection ? await subscriptionStatus(connection.owner_user_id, env) : { active: true };
+  const hasKnownAuthor = old?.sender_id !== null && old?.sender_id !== undefined;
+  const isOwnerMessage = hasKnownAuthor && connection?.owner_user_id !== null &&
+    connection?.owner_user_id !== undefined &&
+    String(old.sender_id) === String(connection.owner_user_id);
+
   if (old && (old.text !== (m.text || null) || old.caption !== (m.caption || null))) {
     await env.DB.prepare(`
       INSERT INTO message_versions (business_connection_id, chat_id, message_id, text, caption, version_date)
       VALUES (?, ?, ?, ?, ?, ?)
     `).bind(...key, old.text, old.caption, Date.now()).run();
+  }
 
-    const connection = await env.DB.prepare(
-      "SELECT owner_user_id FROM business_connections WHERE id=? AND is_enabled=1"
-    ).bind(m.business_connection_id).first();
-    const hasKnownAuthor = old.sender_id !== null && old.sender_id !== undefined;
-    const isOwnerMessage = hasKnownAuthor && connection?.owner_user_id !== null &&
-      connection?.owner_user_id !== undefined &&
-      String(old.sender_id) === String(connection.owner_user_id);
-
-    // Keep the edit in message history, but notify only when the author is a known non-owner.
-    if (hasKnownAuthor && !isOwnerMessage) {
-      const chat = m.chat.title || (m.chat.username ? "@" + m.chat.username : String(m.chat.id));
+  if (connection?.user_chat_id && !isOwnerMessage) {
+    const chat = m.chat.title || (m.chat.username ? "@" + m.chat.username : String(m.chat.id));
+    if (!status.active && String(connection.owner_user_id) !== String(env.ADMIN_ID)) {
+      await tg("sendMessage", {
+        chat_id: connection.user_chat_id,
+        text: "✏️ Сообщение было изменено.\n\nНажми «Показать сообщение», чтобы узнать о возможностях просмотра архива.",
+        reply_markup: { inline_keyboard: [[{ text: "👁 Показать сообщение", callback_data: "lockedshow:" + m.chat.id + ":" + m.message_id }]] }
+      }, env);
+      return;
+    }
+    if (old && (old.text !== (m.text || null) || old.caption !== (m.caption || null)) && hasKnownAuthor) {
       await notifyBusiness("✏️ ИЗМЕНЕНО СООБЩЕНИЕ\n\n💬 Чат: " + chat +
         "\n👤 Автор: " + (old.sender_name || "Неизвестен") +
         "\n\nБЫЛО:\n" + (old.text || old.caption || "Медиа или сообщение без текста") +
         "\n\nСТАЛО:\n" + (m.text || m.caption || "Медиа или сообщение без текста"), m.business_connection_id, env);
     }
   }
+  if (!status.active && String(connection?.owner_user_id) !== String(env.ADMIN_ID)) return;
   await saveMessage(m, env);
 }
 async function sendArchivedMedia(chatId, mediaType, fileId, caption, env) {
@@ -971,13 +983,18 @@ async function deleteMessages(d, env) {
       "SELECT owner_user_id, user_chat_id FROM business_connections WHERE id=? AND is_enabled=1"
     ).bind(d.business_connection_id).first();
 
-    // Telegram does not identify who initiated deletion. Suppress notifications
-    // for messages authored by the account owner; unknown authors are suppressed too.
+    // Telegram does not identify who initiated deletion. For expired users,
+    // notify even when the archived copy/author is missing; active users retain
+    // the existing known-author/non-owner notification rule.
     const hasKnownAuthor = old?.sender_id !== null && old?.sender_id !== undefined;
     const isOwnerMessage = hasKnownAuthor && connection?.owner_user_id !== null &&
       connection?.owner_user_id !== undefined &&
       String(old.sender_id) === String(connection.owner_user_id);
-    const shouldNotify = Boolean(connection?.user_chat_id && hasKnownAuthor && !isOwnerMessage);
+    const status = connection ? await subscriptionStatus(connection.owner_user_id, env) : { active: true };
+    const lockedNotice = Boolean(connection?.user_chat_id && !status.active &&
+      String(connection.owner_user_id) !== String(env.ADMIN_ID) && !isOwnerMessage);
+    const shouldNotify = Boolean(connection?.user_chat_id && !isOwnerMessage &&
+      (lockedNotice || hasKnownAuthor));
     const ownerChatId = shouldNotify ? connection.user_chat_id : null;
 
     await env.DB.prepare(`
@@ -987,7 +1004,7 @@ async function deleteMessages(d, env) {
       JSON.stringify({
         ...(old || { archive_status: "copy_not_found" }),
         notification_skipped: !shouldNotify,
-        skip_reason: !hasKnownAuthor ? "author_unknown" : (isOwnerMessage ? "owner_authored" : null)
+        skip_reason: isOwnerMessage ? "owner_authored" : (!hasKnownAuthor && !lockedNotice ? "author_unknown" : null)
       }), shouldNotify ? 1 : 0).run();
 
     await env.DB.prepare(`
@@ -1000,8 +1017,7 @@ async function deleteMessages(d, env) {
     const messageText = old
       ? (old.text || old.caption || "[" + (old.media_type || "вложение") + "]")
       : "Предварительная копия не найдена.";
-    const status = await subscriptionStatus(connection.owner_user_id, env);
-    if (!status.active && String(connection.owner_user_id) !== String(env.ADMIN_ID)) {
+    if (lockedNotice) {
       await tg("sendMessage", {
         chat_id: ownerChatId,
         text: "🗑 " + (old?.sender_name || "Пользователь") + " удалил сообщение.\n\nНажми «Показать сообщение», чтобы открыть сохранённое содержимое.",
