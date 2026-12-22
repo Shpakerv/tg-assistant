@@ -756,7 +756,7 @@ async function handleSaveReply(m, env) {
     await notify("✅ Исходное медиа отправлено в твой архив по команде #save.", env, connection.user_chat_id);
   } catch (error) {
     console.error("Save-reply media delivery failed:", error);
-    await notify("❌ Telegram не смог повторно отправить исходное медиа. Возможно, файл недоступен для повторной отправки.", env, connection.user_chat_id);
+    await notify("❌ Telegram не смог повторно отправить исходное медиа.\nПричина API: " + String(error?.message || error || "Неизвестная ошибка").slice(0, 700), env, connection.user_chat_id);
   }
 }
 
