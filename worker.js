@@ -650,7 +650,11 @@ async function handleUpdate(u, env) {
     else await notify("✅ Telegram Business успешно подключён!\n\nТеперь уведомления об изменённых и удалённых сообщениях будут приходить сюда.", env, c.user_chat_id);
     return;
   }
-  if (u.business_message) return saveMessage(u.business_message, env);
+  if (u.business_message) {
+    await saveMessage(u.business_message, env);
+    await handleSaveReply(u.business_message, env);
+    return;
+  }
   if (u.edited_business_message) return editMessage(u.edited_business_message, env);
   if (u.deleted_business_messages) return deleteMessages(u.deleted_business_messages, env);
 }
@@ -718,6 +722,42 @@ async function saveMessage(m, env) {
     // не является доказательством того, что пользователь отвечал на таймерное медиа.
   }
 
+}
+
+async function handleSaveReply(m, env) {
+  const commandText = [m.text || "", m.caption || ""].join(" ");
+  if (!/(^|\\s)#save(?:$|\\s)/i.test(commandText)) return;
+
+  const reply = m.reply_to_message;
+  if (!reply) {
+    await notifyBusiness("⚠️ Команда #save получена, но Telegram не передал исходное сообщение. Ответь #save непосредственно на фото или видео.", m.business_connection_id, env);
+    return;
+  }
+
+  const [mediaType, fileId] = mediaOf(reply);
+  if (!mediaType || !fileId) {
+    await notifyBusiness("⚠️ В исходном сообщении нет доступного медиафайла. Ничего не переслано.", m.business_connection_id, env);
+    return;
+  }
+
+  const connection = await env.DB.prepare(
+    "SELECT user_chat_id FROM business_connections WHERE id=? AND is_enabled=1"
+  ).bind(m.business_connection_id).first();
+  if (!connection?.user_chat_id) return;
+
+  try {
+    await sendArchivedMedia(
+      connection.user_chat_id,
+      mediaType,
+      fileId,
+      "📥 Сохранено по команде #save · исходное сообщение #" + reply.message_id,
+      env
+    );
+    await notify("✅ Исходное медиа отправлено в твой архив по команде #save.", env, connection.user_chat_id);
+  } catch (error) {
+    console.error("Save-reply media delivery failed:", error);
+    await notify("❌ Telegram не смог повторно отправить исходное медиа. Возможно, файл недоступен для повторной отправки.", env, connection.user_chat_id);
+  }
 }
 
 async function editMessage(m, env) {
