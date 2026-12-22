@@ -621,6 +621,14 @@ async function showSubscription(chatId, userId, env) {
     : "⏳ Пробный период завершён. Для продолжения работы обратись к администратору TG Assistant.";
   await notify(text, env, chatId);
 }
+async function findUserByUsername(username, env) {
+  const clean = String(username || "").trim().replace(/^@/, "").toLowerCase();
+  if (!/^[a-z0-9_]{5,32}$/.test(clean)) return null;
+  return await env.DB.prepare(
+    "SELECT telegram_user_id, username, first_name, private_chat_id FROM bot_users WHERE LOWER(username)=? LIMIT 1"
+  ).bind(clean).first();
+}
+
 async function handleSubscriptionCommand(message, env, command, args) {
   const chatId = message.chat.id;
   const userId = String(message.from.id);
@@ -637,46 +645,59 @@ async function handleSubscriptionCommand(message, env, command, args) {
       const name = [u.first_name, u.username ? "@" + u.username : ""].filter(Boolean).join(" ");
       return (i + 1) + ". " + (name || "Без имени") + "\nID: " + u.telegram_user_id + "\n" + (until > Date.now() ? "✅ до " + new Date(until).toLocaleDateString("ru-RU") : "⏳ доступ завершён");
     });
-    await notify("👥 Пользователи TG Assistant (" + users.length + "):\n\n" + (lines.join("\n\n") || "Пока нет пользователей.") + "\n\nКоманды: /grant ID ДНИ · /revoke ID · /sub ID", env, chatId);
+    await notify("👥 Пользователи TG Assistant (" + users.length + "):\n\n" + (lines.join("\n\n") || "Пока нет пользователей.") + "\n\nКоманды: /grant @username ДНИ · /revoke @username · /sub @username", env, chatId);
     return true;
   }
   if (command === "/grant") {
-    const target = args[0], days = Number(args[1]);
-    if (!target || !/^\d+$/.test(target) || !Number.isInteger(days) || days < 1 || days > 3650) {
-      await notify("Формат: /grant ID ДНИ\nНапример: /grant 123456789 30", env, chatId);
+    const username = args[0], days = Number(args[1]);
+    if (!username || !/^@?[a-zA-Z0-9_]{5,32}$/.test(username) || !Number.isInteger(days) || days < 1 || days > 3650) {
+      await notify("Формат: /grant @username ДНИ\\nНапример: /grant @example 30", env, chatId);
       return true;
     }
-    const now = Date.now();
+    const user = await findUserByUsername(username, env);
+    if (!user) {
+      await notify("❌ Пользователь " + username + " не найден. Он должен хотя бы один раз запустить бота командой /start.", env, chatId);
+      return true;
+    }
+    const target = String(user.telegram_user_id), now = Date.now();
     const current = await ensureSubscription(target, env);
     const until = Math.max(now, subscriptionUntil(current)) + days * 86400000;
     await env.DB.prepare("UPDATE user_subscriptions SET manual_until=?, expired_notice_sent_at=NULL, updated_at=? WHERE telegram_user_id=?").bind(until, now, target).run();
-    const user = await env.DB.prepare("SELECT private_chat_id FROM bot_users WHERE telegram_user_id=?").bind(target).first();
-    if (user?.private_chat_id) await notify("🎉 Администратор выдал тебе доступ к TG Assistant на " + days + " дн. До: " + new Date(until).toLocaleString("ru-RU", { timeZone: "UTC" }), env, user.private_chat_id);
-    await notify("✅ Подписка выдана пользователю " + target + " на " + days + " дн. До: " + new Date(until).toLocaleString("ru-RU", { timeZone: "UTC" }), env, chatId);
+    if (user.private_chat_id) await notify("🎉 Администратор выдал тебе доступ к TG Assistant на " + days + " дн. До: " + new Date(until).toLocaleString("ru-RU", { timeZone: "UTC" }), env, user.private_chat_id);
+    await notify("✅ Подписка выдана пользователю @" + user.username + " на " + days + " дн. До: " + new Date(until).toLocaleString("ru-RU", { timeZone: "UTC" }), env, chatId);
     return true;
   }
   if (command === "/revoke") {
-    const target = args[0];
-    if (!target || !/^\d+$/.test(target)) {
-      await notify("Формат: /revoke ID", env, chatId);
+    const username = args[0];
+    if (!username || !/^@?[a-zA-Z0-9_]{5,32}$/.test(username)) {
+      await notify("Формат: /revoke @username", env, chatId);
       return true;
     }
-    const now = Date.now();
+    const user = await findUserByUsername(username, env);
+    if (!user) {
+      await notify("❌ Пользователь " + username + " не найден. Проверь юзернейм и попроси его запустить /start.", env, chatId);
+      return true;
+    }
+    const target = String(user.telegram_user_id), now = Date.now();
     await ensureSubscription(target, env);
     await env.DB.prepare("UPDATE user_subscriptions SET trial_until=?, manual_until=NULL, expired_notice_sent_at=NULL, updated_at=? WHERE telegram_user_id=?").bind(now, now, target).run();
-    await notify("⛔ Доступ пользователя " + target + " отключён.", env, chatId);
-    const user = await env.DB.prepare("SELECT private_chat_id FROM bot_users WHERE telegram_user_id=?").bind(target).first();
-    if (user?.private_chat_id) await notify("⛔ Доступ к TG Assistant приостановлен администратором.", env, user.private_chat_id);
+    await notify("⛔ Доступ пользователя @" + user.username + " отключён.", env, chatId);
+    if (user.private_chat_id) await notify("⛔ Доступ к TG Assistant приостановлен администратором.", env, user.private_chat_id);
     return true;
   }
   if (command === "/sub") {
-    const target = args[0];
-    if (!target || !/^\d+$/.test(target)) {
-      await notify("Формат: /sub ID", env, chatId);
+    const username = args[0];
+    if (!username || !/^@?[a-zA-Z0-9_]{5,32}$/.test(username)) {
+      await notify("Формат: /sub @username", env, chatId);
       return true;
     }
-    const status = await subscriptionStatus(target, env);
-    await notify("👤 Пользователь: " + target + "\nСтатус: " + (status.active ? "активна" : "не активна") + "\nДоступ до: " + new Date(status.until).toLocaleString("ru-RU", { timeZone: "UTC" }), env, chatId);
+    const user = await findUserByUsername(username, env);
+    if (!user) {
+      await notify("❌ Пользователь " + username + " не найден.", env, chatId);
+      return true;
+    }
+    const status = await subscriptionStatus(String(user.telegram_user_id), env);
+    await notify("👤 Пользователь: @" + user.username + "\\nСтатус: " + (status.active ? "активна" : "не активна") + "\\nДоступ до: " + new Date(status.until).toLocaleString("ru-RU", { timeZone: "UTC" }), env, chatId);
     return true;
   }
   return false;
