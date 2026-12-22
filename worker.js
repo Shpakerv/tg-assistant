@@ -837,7 +837,7 @@ async function adminSetPermanent(chatId,id,enabled,env,messageId) {
     await env.DB.prepare("UPDATE user_subscriptions SET permanent_access=1,expired_notice_sent_at=NULL,updated_at=? WHERE telegram_user_id=?").bind(now,String(id)).run();
     if(u.private_chat_id)await notify("♾ Тебе выдана бессрочная подписка TG Assistant. Доступ действует без ограничения срока.",env,u.private_chat_id);
   } else {
-    await env.DB.prepare("UPDATE user_subscriptions SET permanent_access=0,trial_until=?,manual_until=?,expired_notice_sent_at=NULL,updated_at=? WHERE telegram_user_id=?").bind(now,now,now,String(id)).run();
+    await env.DB.prepare("UPDATE user_subscriptions SET permanent_access=0,expired_notice_sent_at=NULL,updated_at=? WHERE telegram_user_id=?").bind(now,String(id)).run();
     if(u.private_chat_id)await notify("ℹ️ Бессрочная подписка TG Assistant отозвана администратором.",env,u.private_chat_id);
   }
   await showAdminUser(chatId,id,env,messageId);
