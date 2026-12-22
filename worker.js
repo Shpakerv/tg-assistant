@@ -707,17 +707,18 @@ async function showWelcomeScreen(chatId,userId,env,messageId) {
   const hours=Math.floor(remaining%86400000/3600000);
   const minutes=Math.floor(remaining%3600000/60000);
   let accessText;
-  if(status.permanent) accessText="♾ Подписка: бессрочная";
-  else if(status.active) accessText="✅ Подписка активна\\nОсталось: "+days+" дн. "+hours+" ч. "+minutes+" мин.\\nДействует до: "+new Date(status.until).toLocaleString("ru-RU",{timeZone:"UTC"});
-  else accessText="⌛ Подписка не активна. Оформи её, чтобы пользоваться всеми возможностями бота.";
-  const text="👋 Добро пожаловать в TG Assistant!\\n\\n"+
-    "Бот сохраняет доступную историю переписок Telegram Business и сообщает, когда сообщения изменяют или удаляют.\\n\\n"+
-    accessText+"\\n\\n"+
-    "Чтобы подключить бота:\\n"+
-    "1. Открой настройки Telegram → Telegram Business → Чат-боты.\\n"+
-    "2. Выбери TG Assistant.\\n"+
-    "3. Разреши доступ к нужным сообщениям.\\n\\n"+
-    "Управление подпиской и приглашениями — кнопки ниже.";
+  if(status.permanent) accessText="♾ Бессрочный доступ активен";
+  else if(status.active) accessText="✅ Подписка активна\nОсталось: "+days+" дн. "+hours+" ч. "+minutes+" мин.\nДействует до: "+new Date(status.until).toLocaleString("ru-RU",{timeZone:"UTC"});
+  else accessText="⌛ Подписка не активна. Оформи её, чтобы пользоваться всеми функциями бота.";
+  const text="👋 Добро пожаловать в TG Assistant!\n\n"+
+    "TG Assistant помогает сохранять доступную историю переписок Telegram Business и уведомляет, если собеседник изменяет или удаляет сообщения.\n\n"+
+    accessText+"\n\n"+
+    "📲 Как подключить бота:\n"+
+    "1. Открой Telegram и перейди в Настройки → Telegram Business → Чат-боты.\n"+
+    "2. Найди и выбери TG Assistant.\n"+
+    "3. Предоставь необходимые разрешения на доступ к сообщениям.\n\n"+
+    "После подключения бот начнёт фиксировать доступные изменения и удаления сообщений.\n\n"+
+    "Управлять подпиской и приглашать друзей можно с помощью кнопок ниже.";
   const payload={chat_id:chatId,text,reply_markup:{inline_keyboard:[
     [{text:"👤 Личный кабинет",callback_data:"user:account"}],
     [{text:"👥 Рефералы",callback_data:"user:referrals"}],
@@ -726,7 +727,6 @@ async function showWelcomeScreen(chatId,userId,env,messageId) {
   if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}
   else await tg("sendMessage",payload,env);
 }
-
 async function showSubscription(chatId, userId, env) {
   const status = await subscriptionStatus(userId, env);
   const remainingMs = Math.max(0, status.until - Date.now());
