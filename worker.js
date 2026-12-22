@@ -706,21 +706,24 @@ async function showWelcomeScreen(chatId,userId,env,messageId) {
   const days=Math.floor(remaining/86400000);
   const hours=Math.floor(remaining%86400000/3600000);
   const minutes=Math.floor(remaining%3600000/60000);
+  const connection=await env.DB.prepare(
+    "SELECT 1 AS connected FROM business_connections WHERE owner_user_id=? AND is_enabled=1 LIMIT 1"
+  ).bind(String(userId)).first();
   let accessText;
   if(status.permanent) accessText="♾ Бессрочный доступ активен";
   else if(status.active) accessText="✅ Подписка активна\nОсталось: "+days+" дн. "+hours+" ч. "+minutes+" мин.\nДействует до: "+new Date(status.until).toLocaleString("ru-RU",{timeZone:"UTC"});
   else accessText="⌛ Подписка не активна. Оформи её, чтобы пользоваться всеми функциями бота.";
+  const connectionText=connection?.connected
+    ? "✅ TG Assistant успешно подключён к Telegram Business!\n\nБот получает разрешённые сообщения и события. Управлять подключением и разрешениями можно в настройках Telegram."
+    : "📲 Как подключить TG Assistant:\n"+
+      "1. Открой настройки своего профиля Telegram.\n"+
+      "2. Перейди в «Изменить» → «Автоматизация чатов».\n"+
+      "3. Выбери @dialoggassistantbot, настрой доступные чаты и разрешения, затем подтверди подключение.";
   const text="👋 Добро пожаловать в TG Assistant!\n\n"+
     "TG Assistant сохраняет доступную историю переписок и уведомляет об изменении или удалении сообщений.\n\n"+
-    accessText+"\n\n"+
-    "📲 Как подключить TG Assistant:\n"+
-    "1. Нажми «Открыть профиль и автоматизацию чатов».\n"+
-    "2. В профиле Telegram открой «Изменить» → «Автоматизация чатов».\n"+
-    "3. Выбери TG Assistant, настрой доступные чаты и разрешения, затем подтверди подключение.\n\n"+
-    "После подтверждения Telegram начнёт передавать боту разрешённые сообщения и события.\n\n"+
+    accessText+"\n\n"+connectionText+"\n\n"+
     "Подпиской и реферальной программой можно управлять с помощью кнопок ниже.";
   const payload={chat_id:chatId,text,reply_markup:{inline_keyboard:[
-    [{text:"⚙️ Открыть настройки Telegram",url:"tg://settings"}],
     [{text:"👤 Личный кабинет",callback_data:"user:account"}],
     [{text:"👥 Рефералы",callback_data:"user:referrals"}],
     [{text:"🔄 Продлить подписку",callback_data:"subscription:renew"}]
@@ -1179,8 +1182,7 @@ async function handleUpdate(u, env) {
         is_active=1,
         updated_at=excluded.updated_at
     `).bind(String(c.user.id), String(c.user_chat_id), now, now).run();
-    if (!c.is_enabled) await notify("🔌 Telegram Business отключён от TG Assistant.", env, c.user_chat_id);
-    else await notify("✅ Telegram Business успешно подключён!\n\nТеперь уведомления об изменённых и удалённых сообщениях будут приходить сюда.", env, c.user_chat_id);
+    await showWelcomeScreen(String(c.user_chat_id),String(c.user.id),env);
     return;
   }
   if (u.business_message || u.edited_business_message || u.deleted_business_messages) {
