@@ -583,10 +583,111 @@ async function handleCallback(q, env) {
     "ℹ️ TG Assistant\\n\\nСохраняет доступные сообщения подключённых Business-чатов, фиксирует полученные события редактирования и удаления, хранит версии текста и отправляет уведомления.\\n\\nДоступность зависит от разрешений Telegram Business. Защищённые одноразовые медиа не обходятся. Используй архив законно и с соблюдением приватности участников.", env);
 }
 
+
+const TRIAL_MS = 3 * 24 * 60 * 60 * 1000;
+
+async function ensureSubscription(userId, env) {
+  const now = Date.now();
+  await env.DB.prepare("INSERT OR IGNORE INTO user_subscriptions (telegram_user_id, trial_started_at, trial_until, manual_until, created_at, updated_at) VALUES (?, ?, ?, NULL, ?, ?)")
+    .bind(String(userId), now, now + TRIAL_MS, now, now).run();
+  return env.DB.prepare("SELECT * FROM user_subscriptions WHERE telegram_user_id=?").bind(String(userId)).first();
+}
+function subscriptionUntil(row) {
+  return Math.max(Number(row?.trial_until || 0), Number(row?.manual_until || 0));
+}
+async function subscriptionStatus(userId, env) {
+  const row = await ensureSubscription(userId, env);
+  const until = subscriptionUntil(row);
+  return { row, until, active: until > Date.now() };
+}
+async function gateBusinessUpdate(update, env) {
+  const connectionId = update.business_message?.business_connection_id || update.edited_business_message?.business_connection_id || update.deleted_business_messages?.business_connection_id;
+  if (!connectionId) return true;
+  const connection = await env.DB.prepare("SELECT owner_user_id, user_chat_id FROM business_connections WHERE id=? AND is_enabled=1").bind(connectionId).first();
+  if (!connection) return true;
+  if (String(connection.owner_user_id) === String(env.ADMIN_ID)) return true;
+  const status = await subscriptionStatus(connection.owner_user_id, env);
+  if (status.active) return true;
+  if (!status.row.expired_notice_sent_at && connection.user_chat_id) {
+    await notify("⏳ Пробный период TG Assistant завершён. Для продолжения работы нужна активная подписка. Пока тарифы и оплата не подключены — обратись к администратору бота.", env, connection.user_chat_id);
+    await env.DB.prepare("UPDATE user_subscriptions SET expired_notice_sent_at=?, updated_at=? WHERE telegram_user_id=?").bind(Date.now(), Date.now(), String(connection.owner_user_id)).run();
+  }
+  return false;
+}
+async function showSubscription(chatId, userId, env) {
+  const status = await subscriptionStatus(userId, env);
+  const text = status.active
+    ? "✅ Доступ к TG Assistant активен.\nОкончание: " + new Date(status.until).toLocaleString("ru-RU", { timeZone: "UTC" }) + (Number(status.row.manual_until || 0) >= status.until ? "\nТип: выдан администратором" : "\nТип: пробный период")
+    : "⏳ Пробный период завершён. Для продолжения работы обратись к администратору TG Assistant.";
+  await notify(text, env, chatId);
+}
+async function handleSubscriptionCommand(message, env, command, args) {
+  const chatId = message.chat.id;
+  const userId = String(message.from.id);
+  if (command === "/subscription") {
+    await showSubscription(chatId, userId, env);
+    return true;
+  }
+  if (userId !== String(env.ADMIN_ID)) return false;
+  if (command === "/users") {
+    const rows = await env.DB.prepare("SELECT u.telegram_user_id, u.username, u.first_name, s.trial_until, s.manual_until FROM bot_users u LEFT JOIN user_subscriptions s ON s.telegram_user_id=u.telegram_user_id ORDER BY u.created_at DESC LIMIT 50").all();
+    const users = rows.results || [];
+    const lines = users.map((u, i) => {
+      const until = Math.max(Number(u.trial_until || 0), Number(u.manual_until || 0));
+      const name = [u.first_name, u.username ? "@" + u.username : ""].filter(Boolean).join(" ");
+      return (i + 1) + ". " + (name || "Без имени") + "\nID: " + u.telegram_user_id + "\n" + (until > Date.now() ? "✅ до " + new Date(until).toLocaleDateString("ru-RU") : "⏳ доступ завершён");
+    });
+    await notify("👥 Пользователи TG Assistant (" + users.length + "):\n\n" + (lines.join("\n\n") || "Пока нет пользователей.") + "\n\nКоманды: /grant ID ДНИ · /revoke ID · /sub ID", env, chatId);
+    return true;
+  }
+  if (command === "/grant") {
+    const target = args[0], days = Number(args[1]);
+    if (!target || !/^\d+$/.test(target) || !Number.isInteger(days) || days < 1 || days > 3650) {
+      await notify("Формат: /grant ID ДНИ\nНапример: /grant 123456789 30", env, chatId);
+      return true;
+    }
+    const now = Date.now();
+    const current = await ensureSubscription(target, env);
+    const until = Math.max(now, subscriptionUntil(current)) + days * 86400000;
+    await env.DB.prepare("UPDATE user_subscriptions SET manual_until=?, expired_notice_sent_at=NULL, updated_at=? WHERE telegram_user_id=?").bind(until, now, target).run();
+    const user = await env.DB.prepare("SELECT private_chat_id FROM bot_users WHERE telegram_user_id=?").bind(target).first();
+    if (user?.private_chat_id) await notify("🎉 Администратор выдал тебе доступ к TG Assistant на " + days + " дн. До: " + new Date(until).toLocaleString("ru-RU", { timeZone: "UTC" }), env, user.private_chat_id);
+    await notify("✅ Подписка выдана пользователю " + target + " на " + days + " дн. До: " + new Date(until).toLocaleString("ru-RU", { timeZone: "UTC" }), env, chatId);
+    return true;
+  }
+  if (command === "/revoke") {
+    const target = args[0];
+    if (!target || !/^\d+$/.test(target)) {
+      await notify("Формат: /revoke ID", env, chatId);
+      return true;
+    }
+    const now = Date.now();
+    await ensureSubscription(target, env);
+    await env.DB.prepare("UPDATE user_subscriptions SET trial_until=?, manual_until=NULL, expired_notice_sent_at=NULL, updated_at=? WHERE telegram_user_id=?").bind(now, now, target).run();
+    await notify("⛔ Доступ пользователя " + target + " отключён.", env, chatId);
+    const user = await env.DB.prepare("SELECT private_chat_id FROM bot_users WHERE telegram_user_id=?").bind(target).first();
+    if (user?.private_chat_id) await notify("⛔ Доступ к TG Assistant приостановлен администратором.", env, user.private_chat_id);
+    return true;
+  }
+  if (command === "/sub") {
+    const target = args[0];
+    if (!target || !/^\d+$/.test(target)) {
+      await notify("Формат: /sub ID", env, chatId);
+      return true;
+    }
+    const status = await subscriptionStatus(target, env);
+    await notify("👤 Пользователь: " + target + "\nСтатус: " + (status.active ? "активна" : "не активна") + "\nДоступ до: " + new Date(status.until).toLocaleString("ru-RU", { timeZone: "UTC" }), env, chatId);
+    return true;
+  }
+  return false;
+}
+
 async function handleUpdate(u, env) {
   if (u.message?.chat?.type === "private") {
     const message = u.message;
-    const command = (message.text || "").trim().split(/\s+/)[0];
+    const command = (message.text || "").trim().split(/\s+/)[0].split("@")[0];
+    const args = (message.text || "").trim().split(/\s+/).slice(1);
+    if (await handleSubscriptionCommand(message, env, command, args)) return;
     if (command === "/testphoto") {
       const row = await env.DB.prepare(`
         SELECT m.media_type, m.file_id, m.caption, m.message_id
@@ -623,7 +724,10 @@ async function handleUpdate(u, env) {
           updated_at=excluded.updated_at
       `).bind(String(message.from.id), String(message.chat.id),
         message.from.username || null, message.from.first_name || null, now, now).run();
-      await notify("👋 Добро пожаловать в TG Assistant!\n\n1. Открой настройки Telegram Business.\n2. Перейди в «Чат-боты» и выбери TG Assistant.\n3. Разреши доступ к нужным сообщениям.\n\nПосле подключения я буду отправлять уведомления об изменениях и удалениях сообщений только тебе.", env, message.chat.id);
+      const sub = await ensureSubscription(message.from.id, env);
+      await notify("👋 Добро пожаловать в TG Assistant!\n\n🎁 Тебе доступно 3 дня бесплатного пользования.\nПробный период закончится: " +
+        new Date(sub.trial_until).toLocaleString("ru-RU", { timeZone: "UTC" }) +
+        "\n\n1. Открой настройки Telegram Business.\n2. Перейди в «Чат-боты» и выбери TG Assistant.\n3. Разреши доступ к нужным сообщениям.\n\nПроверить подписку: /subscription", env, message.chat.id);
     }
     return;
   }
@@ -638,6 +742,7 @@ async function handleUpdate(u, env) {
     `).bind(c.id, c.user.id, c.user_chat_id, c.is_enabled ? 1 : 0,
       JSON.stringify(c.rights || {}), Date.now()).run();
     const now = Date.now();
+    await ensureSubscription(c.user.id, env);
     await env.DB.prepare(`
       INSERT INTO bot_users (telegram_user_id, private_chat_id, is_active, created_at, updated_at)
       VALUES (?, ?, 1, ?, ?)
@@ -649,6 +754,9 @@ async function handleUpdate(u, env) {
     if (!c.is_enabled) await notify("🔌 Telegram Business отключён от TG Assistant.", env, c.user_chat_id);
     else await notify("✅ Telegram Business успешно подключён!\n\nТеперь уведомления об изменённых и удалённых сообщениях будут приходить сюда.", env, c.user_chat_id);
     return;
+  }
+  if (u.business_message || u.edited_business_message || u.deleted_business_messages) {
+    if (!(await gateBusinessUpdate(u, env))) return;
   }
   if (u.business_message) {
     await saveMessage(u.business_message, env);
