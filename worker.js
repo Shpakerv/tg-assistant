@@ -777,7 +777,8 @@ async function isUserBlocked(id,env) {
 async function showAdminPanel(chatId,env,messageId) {
   await ensureAdminTables(env);
   await ensurePaymentsTable(env);
-  await ensurePermanentAccessColumn(env);\n  const [u,a,b,r,p,d,m]=await Promise.all([
+  await ensurePermanentAccessColumn(env);
+  const [u,a,b,r,p,d,m]=await Promise.all([
     env.DB.prepare("SELECT COUNT(*) n FROM bot_users").first(),
     env.DB.prepare("SELECT COUNT(*) n FROM user_subscriptions WHERE permanent_access=1 OR MAX(COALESCE(trial_until,0),COALESCE(manual_until,0))>?").bind(Date.now()).first(),
     env.DB.prepare("SELECT COUNT(*) n FROM blocked_users").first(),
@@ -867,13 +868,14 @@ async function showAdminPayments(chatId,env,messageId,offset=0) {
 }
 async function showAdminStats(chatId,env,messageId) {
   await ensurePaymentsTable(env);
+  await ensurePermanentAccessColumn(env);
   const [rev,users,day,month,active,expired]=await Promise.all([
     env.DB.prepare("SELECT COALESCE(SUM(total_amount),0) n FROM subscription_payments WHERE currency='XTR'").first(),
     env.DB.prepare("SELECT COUNT(*) n FROM bot_users").first(),
     env.DB.prepare("SELECT COUNT(*) n FROM bot_users WHERE created_at>=?").bind(Date.now()-86400000).first(),
     env.DB.prepare("SELECT COUNT(*) n FROM bot_users WHERE created_at>=?").bind(Date.now()-2592000000).first(),
-    env.DB.prepare("SELECT COUNT(*) n FROM user_subscriptions WHERE MAX(COALESCE(trial_until,0),COALESCE(manual_until,0))>?").bind(Date.now()).first(),
-    env.DB.prepare("SELECT COUNT(*) n FROM user_subscriptions WHERE MAX(COALESCE(trial_until,0),COALESCE(manual_until,0))<=?").bind(Date.now()).first()
+    env.DB.prepare("SELECT COUNT(*) n FROM user_subscriptions WHERE permanent_access=1 OR MAX(COALESCE(trial_until,0),COALESCE(manual_until,0))>?").bind(Date.now()).first(),
+    env.DB.prepare("SELECT COUNT(*) n FROM user_subscriptions WHERE permanent_access=0 AND MAX(COALESCE(trial_until,0),COALESCE(manual_until,0))<=?").bind(Date.now()).first()
   ]);
   return editPanel(chatId,messageId,"📈 ВЫРУЧКА И РЕГИСТРАЦИИ\n\n⭐ Выручка: "+(rev?.n||0)+" Stars\n👥 Пользователей: "+(users?.n||0)+"\n🆕 За сутки: "+(day?.n||0)+"\n📅 За 30 дней: "+(month?.n||0)+"\n\n✅ Активных подписок: "+(active?.n||0)+"\n⌛ Завершённых подписок: "+(expired?.n||0),env);
 }
