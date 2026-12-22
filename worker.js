@@ -666,7 +666,7 @@ async function showSubscription(chatId, userId, env) {
     ? "✅ Доступ к TG Assistant активен.\nОсталось: " + days + " дн. " + hours + " ч. " + minutes + " мин.\nОкончание: " + new Date(status.until).toLocaleString("ru-RU", { timeZone: "UTC" }) + (Number(status.row.manual_until || 0) >= status.until ? "\nТип: оплаченная/администраторская подписка" : "\nТип: пробный период")
     : "⏳ Подписка не активна.\n\nОплати доступ, чтобы пользоваться всеми функциями TG Assistant.";
   await tg("sendMessage", { chat_id: chatId, text,
-    reply_markup: { inline_keyboard: [[{ text: "⭐ Оплатить 30 дней — 1 Star", callback_data: "subscription:buy30" }]] } }, env);
+    reply_markup: { inline_keyboard: [[{ text: "⭐ Оплатить 30 дней — 100 Stars", callback_data: "subscription:buy30" }]] } }, env);
 }
 
 async function ensurePaymentsTable(env) {
@@ -682,14 +682,14 @@ async function sendSubscriptionInvoice(chatId, userId, env) {
     payload,
     provider_token: "",
     currency: "XTR",
-    prices: [{ label: "Подписка на 30 дней", amount: 1 }]
+    prices: [{ label: "Подписка на 30 дней", amount: 100 }]
   }, env);
 }
 
 async function handlePreCheckoutQuery(q, env) {
   const parts = String(q.invoice_payload || "").split(":");
   const valid = parts.length === 4 && parts[0] === "tgsa" && parts[1] === "30" &&
-    parts[2] === String(q.from?.id || "") && q.currency === "XTR" && Number(q.total_amount) === 1;
+    parts[2] === String(q.from?.id || "") && q.currency === "XTR" && Number(q.total_amount) === 100;
   await tg("answerPreCheckoutQuery", {
     pre_checkout_query_id: q.id,
     ok: valid,
@@ -702,7 +702,7 @@ async function handleSuccessfulPayment(message, env) {
   const userId = String(message.from?.id || "");
   const parts = String(payment.invoice_payload || "").split(":");
   if (parts.length !== 4 || parts[0] !== "tgsa" || parts[1] !== "30" ||
-      parts[2] !== userId || payment.currency !== "XTR" || Number(payment.total_amount) !== 1) {
+      parts[2] !== userId || payment.currency !== "XTR" || Number(payment.total_amount) !== 100) {
     console.error("Rejected unexpected subscription payment payload", payment.invoice_payload);
     await notify("⚠️ Платёж получен, но данные счёта не совпали. Напиши администратору.", env, message.chat.id);
     return;
