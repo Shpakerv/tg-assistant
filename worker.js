@@ -1,7 +1,7 @@
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (request.method === "GET" && (url.pathname === "/app" || url.pathname === "/app/")) {
+    if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/app" || url.pathname === "/app/")) {
       if (!env.ASSETS) return new Response("Mini App assets are not configured", { status: 503 });
       return env.ASSETS.fetch(new Request(new URL("/index.html", request.url).toString(), { method: "GET" }));
     }
