@@ -121,7 +121,9 @@ async function miniAppApi(url, env, user) {
     return { messages: messages?.n || 0, versions: versions?.n || 0, deletions: deletions?.n || 0, chats: chats?.n || 0, connections: connections?.n || 0 };
   }
   if (path === "/api/chats") {
-    const rows = await env.DB.prepare(`SELECT c.chat_id, c.title, c.username, c.last_seen_at, COUNT(m.message_id) AS message_count
+    const rows = await env.DB.prepare(`SELECT c.chat_id, c.title, c.username, c.last_seen_at, COUNT(m.message_id) AS message_count,
+      SUM(CASE WHEN m.is_deleted=1 THEN 1 ELSE 0 END) AS deleted_count,
+      SUM(CASE WHEN EXISTS (SELECT 1 FROM message_versions v WHERE v.business_connection_id=m.business_connection_id AND v.chat_id=m.chat_id AND v.message_id=m.message_id) THEN 1 ELSE 0 END) AS edited_count
       FROM chats c LEFT JOIN messages m ON m.business_connection_id=c.business_connection_id AND m.chat_id=c.chat_id
       GROUP BY c.business_connection_id,c.chat_id ORDER BY c.last_seen_at DESC LIMIT 100`).all();
     return rows.results || [];
@@ -146,10 +148,13 @@ async function miniAppApi(url, env, user) {
     const chatId = url.searchParams.get("chat_id");
     const offset = Math.max(0, Math.min(100000, Number(url.searchParams.get("offset") || 0)));
     if (!chatId) throw new Error("Не указан чат.");
-    const total = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE chat_id=?").bind(chatId).first();
-    const rows = await env.DB.prepare(`SELECT chat_id,message_id,sender_name,text,caption,media_type,is_deleted,message_date
-      FROM messages WHERE chat_id=? ORDER BY message_date DESC LIMIT 30 OFFSET ?`).bind(chatId,offset).all();
-    return { total: total?.n || 0, offset, messages: rows.results || [] };
+    const mode = url.searchParams.get("mode") === "all" ? "all" : "events";
+    const filter = mode === "all" ? "" : " AND (m.is_deleted=1 OR EXISTS (SELECT 1 FROM message_versions v WHERE v.business_connection_id=m.business_connection_id AND v.chat_id=m.chat_id AND v.message_id=m.message_id))";
+    const total = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages m WHERE m.chat_id=?" + filter).bind(chatId).first();
+    const rows = await env.DB.prepare(`SELECT m.chat_id,m.message_id,m.sender_name,m.text,m.caption,m.media_type,m.is_deleted,m.message_date,
+      CASE WHEN EXISTS (SELECT 1 FROM message_versions v WHERE v.business_connection_id=m.business_connection_id AND v.chat_id=m.chat_id AND v.message_id=m.message_id) THEN 1 ELSE 0 END AS is_edited
+      FROM messages m WHERE m.chat_id=?` + filter + " ORDER BY m.message_date DESC LIMIT 30 OFFSET ?").bind(chatId,offset).all();
+    return { total: total?.n || 0, offset, mode, messages: rows.results || [] };
   }
   if (path === "/api/history") {
     const chatId=url.searchParams.get("chat_id"), messageId=url.searchParams.get("message_id");
