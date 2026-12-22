@@ -268,7 +268,7 @@ function menuKeyboard() {
 async function showMenu(chatId, env, messageId) {
   const payload = {
     chat_id: chatId,
-    text: "🗂 TG Assistant\\n\\nПанель управления архивом. Выбери нужный раздел:",
+    text: "🗂 TG Assistant\n\nОткрой мини-приложение для удобного управления архивом. Старые команды тоже доступны.",
     reply_markup: menuKeyboard()
   };
   if (messageId) {
