@@ -99,34 +99,55 @@ async function showChats(chatId, env, messageId) {
   }
 }
 
-async function showConversation(chatId, targetChatId, env, messageId) {
+async function showConversation(chatId, targetChatId, env, messageId, offset = 0, filter = null) {
+  const pageSize = 10;
+  let where = "m.chat_id=?";
+  const binds = [targetChatId];
+  let heading = "";
+  if (filter?.type === "search") {
+    where += " AND (m.text LIKE ? OR m.caption LIKE ? OR m.sender_name LIKE ?)";
+    const p = "%" + filter.value + "%";
+    binds.push(p, p, p);
+    heading = "\\nФильтр: " + filter.value;
+  } else if (filter?.type === "date") {
+    where += " AND m.message_date>=? AND m.message_date<?";
+    binds.push(filter.start, filter.end);
+    heading = "\\nДата: " + filter.label;
+  }
+  const total = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages m WHERE " + where)
+    .bind(...binds).first();
   const rows = await env.DB.prepare(`
-    SELECT m.business_connection_id, m.chat_id, m.message_id, m.sender_name,
-      m.text, m.caption, m.media_type, m.is_deleted, m.message_date,
-      c.title, c.username
+    SELECT m.chat_id, m.message_id, m.sender_name, m.text, m.caption, m.media_type,
+      m.is_deleted, m.message_date, c.title, c.username
     FROM messages m
-    LEFT JOIN chats c ON c.business_connection_id=m.business_connection_id AND c.chat_id=m.chat_id
-    WHERE m.chat_id=?
-    ORDER BY m.message_date DESC LIMIT 12
-  `).bind(targetChatId).all();
-  const items = (rows.results || []).reverse();
-  if (!items.length) return editPanel(chatId, messageId, "В этом чате пока нет сохранённых сообщений.", env);
-  const title = items[0].title || (items[0].username ? "@" + items[0].username : targetChatId);
-  const body = items.map(m => {
+    LEFT JOIN chats c ON c.chat_id=m.chat_id
+    WHERE ` + where + `
+    ORDER BY m.message_date DESC LIMIT ? OFFSET ?
+  `).bind(...binds, pageSize, offset).all();
+  const items = rows.results || [];
+  const title = items[0]?.title || items[0]?.username && "@" + items[0].username || targetChatId;
+  const body = items.length ? items.map(m => {
     const value = (m.text || m.caption || (m.media_type ? "[" + m.media_type + "]" : "[без текста]"))
-      .replace(/\\s+/g, " ").slice(0, 180);
+      .replace(/\\s+/g, " ").slice(0, 160);
     const stamp = new Date(Number(m.message_date) * 1000).toLocaleString("ru-RU", { timeZone: "UTC" });
     return (m.is_deleted ? "🗑 " : "") + (m.sender_name || "Неизвестен") + " · " + stamp +
       "\\n" + value + "\\nID: " + m.message_id;
-  }).join("\\n\\n");
-  const keyboard = items.slice(-8).reverse().map(m => [{
-    text: "🕘 История сообщения " + m.message_id,
+  }).join("\\n\\n") : "Сообщений по этому запросу не найдено.";
+  const keyboard = items.slice().reverse().slice(0, 8).map(m => [{
+    text: "🕘 История " + m.message_id,
     callback_data: "hist:" + m.chat_id + ":" + m.message_id
   }]);
+  const nav = [];
+  if (offset > 0) nav.push({ text: "⬅️ Предыдущие", callback_data: "chatpage:" + targetChatId + ":" + Math.max(0, offset - pageSize) });
+  if (offset + pageSize < (total?.n || 0)) nav.push({ text: "Следующие ➡️", callback_data: "chatpage:" + targetChatId + ":" + (offset + pageSize) });
+  if (nav.length) keyboard.push(nav);
+  keyboard.push([{ text: "🔎 Поиск в чате", callback_data: "chatsearchhelp:" + targetChatId },
+    { text: "📅 По дате", callback_data: "chatdatehelp:" + targetChatId }]);
   keyboard.push([{ text: "⬅️ К чатам", callback_data: "menu:chats" }]);
   const payload = {
     chat_id: chatId,
-    text: ("💬 Переписка: " + title + "\\nПоследние 12 сообщений (по времени):\\n\\n" + body).slice(0, 3900),
+    text: ("💬 Переписка: " + title + heading + "\\nСтраница " + (Math.floor(offset / pageSize) + 1) +
+      " · Всего: " + (total?.n || 0) + "\\n\\n" + body).slice(0, 3900),
     reply_markup: { inline_keyboard: keyboard }
   };
   if (messageId) {
@@ -136,6 +157,7 @@ async function showConversation(chatId, targetChatId, env, messageId) {
     await tg("sendMessage", payload, env);
   }
 }
+
 
 async function showMessageHistory(chatId, targetChatId, messageIdToFind, env, panelMessageId) {
   const current = await env.DB.prepare(`
@@ -241,6 +263,14 @@ async function handleCallback(q, env) {
   const messageId = q.message.message_id;
   if (q.data === "menu:home") return showMenu(chatId, env, messageId);
   if (q.data === "menu:chats") return showChats(chatId, env, messageId);
+  if (q.data.startsWith("chatpage:")) {
+    const p = q.data.split(":");
+    return showConversation(chatId, p[1], env, messageId, Number(p[2]) || 0);
+  }
+  if (q.data.startsWith("chatsearchhelp:")) return editPanel(chatId, messageId,
+    "🔎 Поиск внутри чата\\n\\nОтправь команду:\\n/chatsearch ID_ЧАТ слово или фраза\\nПример: /chatsearch -1001234567890 привет\\n\\nID чата можно посмотреть в списке переписок/архиве.", env);
+  if (q.data.startsWith("chatdatehelp:")) return editPanel(chatId, messageId,
+    "📅 Фильтр по дате\\n\\nОтправь команду:\\n/chatdate ID_ЧАТ ГГГГ-ММ-ДД\\nПример: /chatdate -1001234567890 2026-12-22\\n\\nПоказывает сообщения за указанную дату.", env);
   if (q.data.startsWith("chat:")) return showConversation(chatId, q.data.slice(5), env, messageId);
   if (q.data.startsWith("hist:")) {
     const parts = q.data.split(":");
@@ -265,6 +295,23 @@ async function handleUpdate(u, env) {
     if (command === "/chats") await showChats(u.message.chat.id, env, null);
     if (command === "/stats") await showStats(u.message.chat.id, env, null);
     if (command === "/search") await searchArchive(u.message.chat.id, messageText.slice(command.length).trim(), env, null);
+    if (command === "/chatsearch") {
+      const parts = messageText.split(" ");
+      const target = parts[1];
+      const term = parts.slice(2).join(" ").trim();
+      if (target && term) await showConversation(u.message.chat.id, target, env, null, 0, { type: "search", value: term });
+      else await notify("Формат: /chatsearch ID_ЧАТ слово или фраза", env);
+    }
+    if (command === "/chatdate") {
+      const parts = messageText.split(" ");
+      const target = parts[1];
+      const date = parts[2];
+      if (target && /^\\d{4}-\\d{2}-\\d{2}$/.test(date || "")) {
+        const start = Math.floor(Date.parse(date + "T00:00:00Z") / 1000);
+        const end = start + 86400;
+        await showConversation(u.message.chat.id, target, env, null, 0, { type: "date", start, end, label: date });
+      } else await notify("Формат: /chatdate ID_ЧАТ ГГГГ-ММ-ДД", env);
+    }
     return;
   }
   if (u.business_connection) {
