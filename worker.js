@@ -33,11 +33,114 @@ async function notify(text, env) {
   }, env);
 }
 
+function menuKeyboard() {
+  return { inline_keyboard: [
+    [{ text: "💬 Чаты", callback_data: "menu:chats" }, { text: "🕘 Последние сообщения", callback_data: "menu:recent" }],
+    [{ text: "📊 Статистика", callback_data: "menu:stats" }, { text: "ℹ️ Помощь", callback_data: "menu:help" }]
+  ] };
+}
+
+async function showMenu(chatId, env, messageId) {
+  const payload = {
+    chat_id: chatId,
+    text: "🗂 TG Assistant\\n\\nПанель управления архивом. Выбери нужный раздел:",
+    reply_markup: menuKeyboard()
+  };
+  if (messageId) {
+    payload.message_id = messageId;
+    await tg("editMessageText", payload, env);
+  } else {
+    await tg("sendMessage", payload, env);
+  }
+}
+
+async function editPanel(chatId, messageId, text, env) {
+  await tg("editMessageText", {
+    chat_id: chatId, message_id: messageId, text: text.slice(0, 3900),
+    reply_markup: { inline_keyboard: [[{ text: "⬅️ В меню", callback_data: "menu:home" }]] }
+  }, env);
+}
+
+async function showChats(chatId, env, messageId) {
+  const rows = await env.DB.prepare(`
+    SELECT c.chat_id, c.title, c.username, c.last_seen_at,
+      COUNT(m.message_id) AS message_count
+    FROM chats c
+    LEFT JOIN messages m
+      ON m.business_connection_id=c.business_connection_id AND m.chat_id=c.chat_id
+    GROUP BY c.business_connection_id, c.chat_id
+    ORDER BY c.last_seen_at DESC
+    LIMIT 10
+  `).all();
+  const items = rows.results || [];
+  const body = items.length
+    ? items.map((c, i) => (i + 1) + ". " + (c.title || (c.username ? "@" + c.username : c.chat_id)) +
+      "\\n   Сообщений в архиве: " + c.message_count).join("\\n")
+    : "Пока нет сохранённых чатов.";
+  await editPanel(chatId, messageId, "💬 Последние чаты\\n\\n" + body, env);
+}
+
+async function showRecent(chatId, env, messageId) {
+  const rows = await env.DB.prepare(`
+    SELECT m.sender_name, m.text, m.caption, m.media_type, m.is_deleted,
+      m.message_date, c.title, c.username, m.chat_id
+    FROM messages m
+    LEFT JOIN chats c ON c.chat_id=m.chat_id
+    ORDER BY m.created_at DESC
+    LIMIT 8
+  `).all();
+  const items = rows.results || [];
+  const body = items.length ? items.map((m, i) => {
+    const chat = m.title || (m.username ? "@" + m.username : m.chat_id);
+    const value = (m.text || m.caption || (m.media_type ? "[" + m.media_type + "]" : "[без текста]")).replace(/\\s+/g, " ").slice(0, 240);
+    const stamp = new Date(Number(m.message_date) * 1000).toLocaleString("ru-RU", { timeZone: "UTC" });
+    return (i + 1) + ". " + (m.is_deleted ? "🗑 " : "") + chat +
+      "\\n   " + (m.sender_name || "Неизвестен") + " · " + stamp + "\\n   " + value;
+  }).join("\\n\\n") : "Архив пока пуст.";
+  await editPanel(chatId, messageId, "🕘 Последние сообщения\\n\\n" + body, env);
+}
+
+async function showStats(chatId, env, messageId) {
+  const [messages, versions, deletions, chats, connections] = await Promise.all([
+    env.DB.prepare("SELECT COUNT(*) AS n FROM messages").first(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM message_versions").first(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM events WHERE event_type='deleted'").first(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM chats").first(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM business_connections WHERE is_enabled=1").first()
+  ]);
+  const body = "📊 Статистика архива\\n\\nЧатов: " + (chats?.n || 0) +
+    "\\nСообщений: " + (messages?.n || 0) +
+    "\\nИсторий редактирования: " + (versions?.n || 0) +
+    "\\nСобытий удаления: " + (deletions?.n || 0) +
+    "\\nАктивных Business-подключений: " + (connections?.n || 0);
+  await editPanel(chatId, messageId, body, env);
+}
+
+async function handleCallback(q, env) {
+  const chatId = q.message?.chat?.id;
+  if (!chatId || String(chatId) !== String(env.ADMIN_ID)) {
+    await tg("answerCallbackQuery", { callback_query_id: q.id, text: "Нет доступа" }, env);
+    return;
+  }
+  await tg("answerCallbackQuery", { callback_query_id: q.id }, env);
+  const messageId = q.message.message_id;
+  if (q.data === "menu:home") return showMenu(chatId, env, messageId);
+  if (q.data === "menu:chats") return showChats(chatId, env, messageId);
+  if (q.data === "menu:recent") return showRecent(chatId, env, messageId);
+  if (q.data === "menu:stats") return showStats(chatId, env, messageId);
+  if (q.data === "menu:help") return editPanel(chatId, messageId,
+    "ℹ️ TG Assistant\\n\\nСохраняет доступные сообщения подключённых Business-чатов, фиксирует полученные события редактирования и удаления, хранит версии текста и отправляет уведомления.\\n\\nДоступность зависит от разрешений Telegram Business. Защищённые одноразовые медиа не обходятся. Используй архив законно и с соблюдением приватности участников.", env);
+}
+
 async function handleUpdate(u, env) {
+  if (u.callback_query) return handleCallback(u.callback_query, env);
   if (u.message?.chat?.type === "private" && String(u.message.chat.id) === String(env.ADMIN_ID)) {
-    if (u.message.text === "/start") await notify("TG Assistant запущен.\n/status — состояние\n/help — возможности и ограничения", env);
-    if (u.message.text === "/status") await notify("TG Assistant работает. D1 подключена.", env);
-    if (u.message.text === "/help") await notify("Бот архивирует доступные сообщения подключённого Business-аккаунта и сообщает об изменениях/удалениях. Используйте архив только с законным основанием и предварительным уведомлением участников. Защищённые одноразовые медиа не обходятся.", env);
+    const command = (u.message.text || "").trim().split(/\\s+/)[0];
+    if (command === "/start" || command === "/menu") await showMenu(u.message.chat.id, env);
+    if (command === "/status") await notify("TG Assistant работает. D1 подключена.", env);
+    if (command === "/help") await notify("Используй /menu для панели управления архивом. Бот сохраняет только доступные ему сообщения и события Telegram Business. Защищённые одноразовые медиа не обходятся.", env);
+    if (command === "/chats") await showChats(u.message.chat.id, env, null);
+    if (command === "/stats") await showStats(u.message.chat.id, env, null);
     return;
   }
   if (u.business_connection) {
