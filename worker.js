@@ -667,6 +667,7 @@ Dialog Assistant будет сохранять сообщения, которы�
   if (q.data.startsWith("admin:users:")) return showAdminUsers(chatId,env,messageId,Number(q.data.split(":")[2])||0);
   if (q.data.startsWith("admin:payments:")) return showAdminPayments(chatId,env,messageId,Number(q.data.split(":")[2])||0);
   if (q.data === "admin:stats") return showAdminStats(chatId,env,messageId);
+  if (q.data === "admin:marketing") return showMarketingStats(chatId,env,messageId);
   if (q.data.startsWith("admin:user:")) return showAdminUser(chatId,q.data.split(":")[2],env,messageId);
   if (q.data.startsWith("admin:grant:")) {const p=q.data.split(":");return adminGrantDays(chatId,p[2],Number(p[3]),env,messageId);}
   if (q.data.startsWith("admin:take:")) {const p=q.data.split(":");return adminTakeDays(chatId,p[2],Number(p[3]),env,messageId);}
@@ -814,6 +815,29 @@ async function sendSubscriptionReminders(env) {
 async function ensureReferralTables(env) {
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS referrals (invited_user_id TEXT PRIMARY KEY, inviter_user_id TEXT NOT NULL, created_at INTEGER NOT NULL, rewarded_at INTEGER)").run();
 }
+async function ensureMarketingTables(env) {
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS marketing_attribution (telegram_user_id TEXT PRIMARY KEY, first_source TEXT NOT NULL, last_source TEXT NOT NULL, first_seen_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL, start_count INTEGER NOT NULL DEFAULT 1)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_marketing_attribution_first_source ON marketing_attribution(first_source)").run();
+}
+function marketingSourceFromStartArg(startArg) {
+  const value = String(startArg || "");
+  if (value.startsWith("ref_")) return "referral";
+  const match = /^src_([a-z0-9_-]{1,32})$/i.exec(value);
+  return match ? match[1].toLowerCase() : null;
+}
+async function recordMarketingStart(userId, startArg, now, env) {
+  await ensureMarketingTables(env);
+  const source = marketingSourceFromStartArg(startArg);
+  const initialSource = source || "direct";
+  await env.DB.prepare(`
+    INSERT INTO marketing_attribution (telegram_user_id, first_source, last_source, first_seen_at, last_seen_at, start_count)
+    VALUES (?, ?, ?, ?, ?, 1)
+    ON CONFLICT(telegram_user_id) DO UPDATE SET
+      last_source=CASE WHEN ? IS NOT NULL THEN excluded.last_source ELSE marketing_attribution.last_source END,
+      last_seen_at=excluded.last_seen_at,
+      start_count=marketing_attribution.start_count+1
+  `).bind(String(userId), initialSource, initialSource, now, now, source).run();
+}
 async function referralLink(userId,env) {
   const me=await tg("getMe",{},env);
   return "https://t.me/"+me.username+"?start=ref_"+encodeURIComponent(String(userId));
@@ -942,6 +966,7 @@ async function showAdminPanel(chatId,env,messageId) {
   await ensureAdminTables(env);
   await ensurePaymentsTable(env);
   await ensurePermanentAccessColumn(env);
+  await ensureMarketingTables(env);
   const [u,a,b,r,p,d,m]=await Promise.all([
     env.DB.prepare("SELECT COUNT(*) n FROM bot_users").first(),
     env.DB.prepare("SELECT COUNT(*) n FROM user_subscriptions WHERE permanent_access=1 OR MAX(COALESCE(trial_until,0),COALESCE(manual_until,0))>?").bind(Date.now()).first(),
@@ -956,9 +981,44 @@ async function showAdminPanel(chatId,env,messageId) {
     [{text:"👥 Все пользователи",callback_data:"admin:users:0"}],
     [{text:"💳 История платежей",callback_data:"admin:payments:0"}],
     [{text:"📈 Выручка и подписки",callback_data:"admin:stats"}],
+    [{text:"📣 Реклама и источники",callback_data:"admin:marketing"}],
     [{text:"⬅️ В меню",callback_data:"menu:home"}]
   ]}};
   if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
+}
+async function showMarketingStats(chatId,env,messageId) {
+  await ensureMarketingTables(env);
+  await ensurePaymentsTable(env);
+  const [rows,total,me]=await Promise.all([
+    env.DB.prepare(`SELECT a.first_source AS source,
+      COUNT(DISTINCT a.telegram_user_id) AS users,
+      COUNT(DISTINCT CASE WHEN p.telegram_user_id IS NOT NULL THEN a.telegram_user_id END) AS payers,
+      COALESCE(SUM(CASE WHEN p.currency='XTR' THEN p.total_amount ELSE 0 END),0) AS revenue
+      FROM marketing_attribution a
+      LEFT JOIN subscription_payments p ON p.telegram_user_id=a.telegram_user_id
+      GROUP BY a.first_source ORDER BY users DESC`).all(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM marketing_attribution").first(),
+    tg("getMe",{},env)
+  ]);
+  const items=rows.results||[];
+  const lines=items.map(x=>{
+    const conversion=Number(x.users)>0?(100*Number(x.payers||0)/Number(x.users)).toFixed(1):"0.0";
+    return "• "+x.source+": "+x.users+" запусков\n  Платили: "+x.payers+" ("+conversion+"%) · Выручка: "+x.revenue+" ⭐";
+  });
+  const links=[
+    ["Каталоги ботов","catalog"],
+    ["TikTok / Reels","shortvideo"],
+    ["Telegram-сообщества","communities"],
+    ["Партнёрские размещения","partners"],
+    ["Личные рекомендации","wordofmouth"]
+  ];
+  const linkText=links.map(([label,slug])=>label+": https://t.me/"+me.username+"?start=src_"+slug).join("\n");
+  const body="📣 РЕКЛАМА И ИСТОЧНИКИ\n\n"+
+    "Учтено пользователей: "+(total?.n||0)+"\n\n"+
+    (lines.length?lines.join("\n\n"):"Пока нет переходов с рекламными метками.")+
+    "\n\n🔗 ПЕРСОНАЛЬНЫЕ ССЫЛКИ\n"+linkText+
+    "\n\nОтчёт учитывает первый источник, с которого пользователь запустил бота. Повторные /start не перезаписывают первичный источник.";
+  return editPanel(chatId,messageId,body,env);
 }
 async function showAdminUsers(chatId,env,messageId,offset=0) {
   await ensureAdminTables(env); await ensurePermanentAccessColumn(env); const limit=8;
@@ -1197,6 +1257,7 @@ async function handleUpdate(u, env) {
       const now = Date.now();
       await ensureReferralTables(env);
       const startArg=args[0]||"";
+      await recordMarketingStart(message.from.id,startArg,now,env);
       const inviterId=startArg.startsWith("ref_")?startArg.slice(4):"";
       if(inviterId && inviterId!==String(message.from.id) && /^\\d{1,20}$/.test(inviterId)) {
         const exists=await env.DB.prepare("SELECT 1 FROM referrals WHERE invited_user_id=?").bind(String(message.from.id)).first();
