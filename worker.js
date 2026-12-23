@@ -943,7 +943,7 @@ async function showBroadcastPanel(chatId,env,messageId) {
     [{text:"⬅️ Админ-панель",callback_data:"menu:admin"}]
   ];
   const payload={chat_id:chatId,text,reply_markup:{inline_keyboard:kb}};
-  if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env,messageId);}else await tg("sendMessage",payload,env);
+  if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
 }
 async function beginBroadcastDraft(chatId,env,messageId) {
   await ensureBroadcastTables(env);
