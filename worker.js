@@ -1,15 +1,20 @@
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     if (request.method === "GET") return Response.json({ ok: true, service: "Dialog Assistant", status: "running" });
     if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
     if (!env.WEBHOOK_SECRET || request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET) return new Response("Unauthorized", { status: 401 });
+    let update;
     try {
-      await handleUpdate(await request.json(), env);
-      return Response.json({ ok: true });
+      update = await request.json();
     } catch (error) {
-      console.error("Update failed:", error);
-      return new Response("Internal error", { status: 500 });
+      console.error("Invalid Telegram update JSON:", error);
+      return new Response("Bad Request", { status: 400 });
     }
+    // Acknowledge Telegram immediately; process slower database/API work in the background.
+    ctx.waitUntil(handleUpdate(update, env).catch(error => {
+      console.error("Background update failed:", error);
+    }));
+    return Response.json({ ok: true });
   },
   async scheduled(event, env, ctx) {
     ctx.waitUntil(Promise.all([sendSubscriptionReminders(env), processBroadcastQueue(env)]));
