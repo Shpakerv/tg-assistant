@@ -963,6 +963,7 @@ async function handleBroadcastDraftMessage(message,env) {
     await notify("✖️ Создание рассылки отменено.",env,message.chat.id);
     return true;
   }
+  if(message.text?.trim().startsWith("/")) return false;
   const hasContent=Boolean(message.text || message.photo || message.video || message.document ||
     message.animation || message.audio || message.voice || message.video_note || message.sticker ||
     message.contact || message.location || message.venue || message.poll);
