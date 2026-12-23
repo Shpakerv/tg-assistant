@@ -1179,7 +1179,11 @@ async function handleUpdate(u, env) {
           updated_at=excluded.updated_at
       `).bind(String(message.from.id), String(message.chat.id),
         message.from.username || null, message.from.first_name || null, now, now).run();
-      await showWelcomeScreen(message.chat.id,String(message.from.id),env);
+      if (String(message.from.id) === String(env.ADMIN_ID)) {
+        await showAdminPanel(message.chat.id, env);
+      } else {
+        await showWelcomeScreen(message.chat.id,String(message.from.id),env);
+      }
     }
     return;
   }
