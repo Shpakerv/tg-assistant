@@ -12,7 +12,7 @@ export default {
     }
   },
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(sendSubscriptionReminders(env));
+    ctx.waitUntil(Promise.all([sendSubscriptionReminders(env), processBroadcastQueue(env)]));
   }
 };
 
@@ -630,6 +630,15 @@ async function handleCallback(q, env) {
   await tg("answerCallbackQuery", { callback_query_id: q.id }, env);
   const messageId = q.message.message_id;
   if (q.data === "menu:admin") return showAdminPanel(chatId,env,messageId);
+  if (q.data === "admin:broadcast") return showBroadcastPanel(chatId,env,messageId);
+  if (q.data === "admin:broadcast:new") return beginBroadcastDraft(chatId,env,messageId);
+  if (q.data === "admin:broadcast:cancel") {
+    await ensureBroadcastTables(env);
+    await env.DB.prepare("DELETE FROM broadcast_drafts WHERE admin_id=?").bind(String(env.ADMIN_ID)).run();
+    return showBroadcastPanel(chatId,env,messageId);
+  }
+  if (q.data === "admin:broadcast:confirm") return confirmBroadcast(chatId,env);
+  if (q.data === "admin:broadcast:status") return showBroadcastPanel(chatId,env,messageId);
   if (q.data.startsWith("admin:users:")) return showAdminUsers(chatId,env,messageId,Number(q.data.split(":")[2])||0);
   if (q.data.startsWith("admin:payments:")) return showAdminPayments(chatId,env,messageId,Number(q.data.split(":")[2])||0);
   if (q.data === "admin:stats") return showAdminStats(chatId,env,messageId);
@@ -903,6 +912,123 @@ async function isUserBlocked(id,env) {
   await ensureAdminTables(env);
   return Boolean(await env.DB.prepare("SELECT 1 FROM blocked_users WHERE telegram_user_id=?").bind(String(id)).first());
 }
+async function ensureBroadcastTables(env) {
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS broadcast_drafts (
+    admin_id TEXT PRIMARY KEY, source_chat_id TEXT, source_message_id INTEGER,
+    status TEXT NOT NULL, created_at INTEGER NOT NULL
+  )`).run();
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS broadcast_jobs (
+    id TEXT PRIMARY KEY, source_chat_id TEXT NOT NULL, source_message_id INTEGER NOT NULL,
+    status TEXT NOT NULL, total INTEGER NOT NULL DEFAULT 0, sent INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  )`).run();
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS broadcast_recipients (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL, telegram_user_id TEXT NOT NULL,
+    chat_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued', error TEXT,
+    UNIQUE(job_id, telegram_user_id)
+  )`).run();
+}
+async function showBroadcastPanel(chatId,env,messageId) {
+  await ensureBroadcastTables(env);
+  const job=await env.DB.prepare("SELECT * FROM broadcast_jobs ORDER BY created_at DESC LIMIT 1").first();
+  const draft=await env.DB.prepare("SELECT status FROM broadcast_drafts WHERE admin_id=?").bind(String(env.ADMIN_ID)).first();
+  const state=job ? (job.status==="completed"?"завершена":job.status==="cancelled"?"отменена":"выполняется") : "ещё не запускалась";
+  const text="📣 РАССЫЛКА\n\nОтправляй пользователям текст, объявления, фото, видео и другие поддерживаемые Telegram сообщения.\n\nПоследняя рассылка: "+state+
+    (job?"\nДоставлено: "+job.sent+" из "+job.total+"\nОшибок: "+job.failed:"")+
+    (draft?"\n\nЕсть незавершённый черновик.":"")+
+    "\n\nНажми «Создать рассылку», затем отправь боту сообщение или медиа. Перед запуском появится подтверждение.";
+  const kb=[
+    [{text:"✍️ Создать рассылку",callback_data:"admin:broadcast:new"}],
+    [{text:"🔄 Обновить статус",callback_data:"admin:broadcast:status"}],
+    [{text:"⬅️ Админ-панель",callback_data:"menu:admin"}]
+  ];
+  const payload={chat_id:chatId,text,reply_markup:{inline_keyboard:kb}};
+  if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env,messageId);}else await tg("sendMessage",payload,env);
+}
+async function beginBroadcastDraft(chatId,env,messageId) {
+  await ensureBroadcastTables(env);
+  await env.DB.prepare("INSERT OR REPLACE INTO broadcast_drafts (admin_id,status,created_at) VALUES (?,'awaiting_content',?)")
+    .bind(String(env.ADMIN_ID),Date.now()).run();
+  const text="✍️ Создание рассылки\n\nТеперь отправь сюда сообщение, которое нужно разослать всем пользователям. Можно отправить текст, фото, видео, документ и другие поддерживаемые Telegram-вложения.\n\nДля отмены отправь /cancel.";
+  const payload={chat_id:chatId,text,reply_markup:{inline_keyboard:[[{text:"✖️ Отмена",callback_data:"admin:broadcast:cancel"}]]}};
+  if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
+}
+async function handleBroadcastDraftMessage(message,env) {
+  await ensureBroadcastTables(env);
+  const adminId=String(message.from?.id||"");
+  const draft=await env.DB.prepare("SELECT * FROM broadcast_drafts WHERE admin_id=?").bind(adminId).first();
+  if(!draft || draft.status!=="awaiting_content") return false;
+  if(message.text?.trim()==="/cancel") {
+    await env.DB.prepare("DELETE FROM broadcast_drafts WHERE admin_id=?").bind(adminId).run();
+    await notify("✖️ Создание рассылки отменено.",env,message.chat.id);
+    return true;
+  }
+  if(message.text?.trim().startsWith("/")) return false;
+  const hasContent=Boolean(message.text || message.photo || message.video || message.document ||
+    message.animation || message.audio || message.voice || message.video_note || message.sticker ||
+    message.contact || message.location || message.venue || message.poll);
+  if(!hasContent) {
+    await notify("Отправь текст или поддерживаемое Telegram-вложение. Для отмены — /cancel.",env,message.chat.id);
+    return true;
+  }
+  await env.DB.prepare("UPDATE broadcast_drafts SET source_chat_id=?,source_message_id=?,status='preview',created_at=? WHERE admin_id=?")
+    .bind(String(message.chat.id),message.message_id,Date.now(),adminId).run();
+  const preview=(message.text || message.caption || "📎 Вложение без подписи").slice(0,700);
+  await tg("sendMessage",{chat_id:message.chat.id,
+    text:"🔍 ПРЕДПРОСМОТР РАССЫЛКИ\n\n"+preview+
+      "\n\nПосле подтверждения сообщение будет скопировано в личные чаты всех доступных пользователей бота. Запустить рассылку?",
+    reply_markup:{inline_keyboard:[
+      [{text:"🚀 Отправить всем",callback_data:"admin:broadcast:confirm"}],
+      [{text:"✖️ Отменить",callback_data:"admin:broadcast:cancel"}]
+    ]}},env);
+  return true;
+}
+async function confirmBroadcast(chatId,env) {
+  await ensureBroadcastTables(env);
+  const adminId=String(env.ADMIN_ID);
+  const draft=await env.DB.prepare("SELECT * FROM broadcast_drafts WHERE admin_id=? AND status='preview'").bind(adminId).first();
+  if(!draft) return notify("Черновик рассылки не найден. Создай его заново.",env,chatId);
+  const id=crypto.randomUUID(),now=Date.now();
+  await env.DB.prepare("INSERT INTO broadcast_jobs (id,source_chat_id,source_message_id,status,created_at,updated_at) VALUES (?,?,?,'queued',?,?)")
+    .bind(id,draft.source_chat_id,draft.source_message_id,now,now).run();
+  await env.DB.prepare(`INSERT OR IGNORE INTO broadcast_recipients (job_id,telegram_user_id,chat_id,status)
+    SELECT ?,u.telegram_user_id,u.private_chat_id,'queued'
+    FROM bot_users u
+    WHERE u.private_chat_id IS NOT NULL AND u.is_active=1 AND u.telegram_user_id<>?
+      AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE b.telegram_user_id=u.telegram_user_id)`).bind(id,adminId).run();
+  const total=await env.DB.prepare("SELECT COUNT(*) AS n FROM broadcast_recipients WHERE job_id=?").bind(id).first();
+  await env.DB.prepare("UPDATE broadcast_jobs SET total=? WHERE id=?").bind(Number(total?.n||0),id).run();
+  await env.DB.prepare("DELETE FROM broadcast_drafts WHERE admin_id=?").bind(adminId).run();
+  await notify("🚀 Рассылка поставлена в очередь.\nПолучателей: "+(total?.n||0)+"\n\nОтправка будет идти постепенно, чтобы соблюдать ограничения Telegram. Статус можно проверить в разделе «Рассылка».",env,chatId);
+  if(!Number(total?.n||0)) await env.DB.prepare("UPDATE broadcast_jobs SET status='completed',updated_at=? WHERE id=?").bind(Date.now(),id).run();
+}
+async function processBroadcastQueue(env) {
+  await ensureBroadcastTables(env);
+  const job=await env.DB.prepare("SELECT * FROM broadcast_jobs WHERE status IN ('queued','sending') ORDER BY created_at ASC LIMIT 1").first();
+  if(!job) return;
+  await env.DB.prepare("UPDATE broadcast_jobs SET status='sending',updated_at=? WHERE id=?").bind(Date.now(),job.id).run();
+  const rows=await env.DB.prepare("SELECT id,telegram_user_id,chat_id FROM broadcast_recipients WHERE job_id=? AND status='queued' ORDER BY id LIMIT 50").bind(job.id).all();
+  for(const row of rows.results||[]) {
+    try {
+      await tg("copyMessage",{chat_id:row.chat_id,from_chat_id:job.source_chat_id,message_id:job.source_message_id},env);
+      await env.DB.prepare("UPDATE broadcast_recipients SET status='sent',error=NULL WHERE id=?").bind(row.id).run();
+      await env.DB.prepare("UPDATE broadcast_jobs SET sent=sent+1,updated_at=? WHERE id=?").bind(Date.now(),job.id).run();
+    } catch(error) {
+      const reason=String(error?.message||error).slice(0,500);
+      await env.DB.prepare("UPDATE broadcast_recipients SET status='failed',error=? WHERE id=?").bind(reason,row.id).run();
+      await env.DB.prepare("UPDATE broadcast_jobs SET failed=failed+1,updated_at=? WHERE id=?").bind(Date.now(),job.id).run();
+      if(/blocked|chat not found|user is deactivated/i.test(reason)) {
+        await env.DB.prepare("UPDATE bot_users SET is_active=0 WHERE telegram_user_id=?").bind(row.telegram_user_id).run();
+      }
+    }
+  }
+  const remaining=await env.DB.prepare("SELECT COUNT(*) AS n FROM broadcast_recipients WHERE job_id=? AND status='queued'").bind(job.id).first();
+  if(!Number(remaining?.n||0)) {
+    await env.DB.prepare("UPDATE broadcast_jobs SET status='completed',updated_at=? WHERE id=?").bind(Date.now(),job.id).run();
+    const final=await env.DB.prepare("SELECT sent,failed,total FROM broadcast_jobs WHERE id=?").bind(job.id).first();
+    await notify("✅ Рассылка завершена.\nУспешно: "+final.sent+"\nОшибок: "+final.failed+"\nВсего: "+final.total,env);
+  }
+}
 async function showAdminPanel(chatId,env,messageId) {
   await ensureAdminTables(env);
   await ensurePaymentsTable(env);
@@ -921,6 +1047,7 @@ async function showAdminPanel(chatId,env,messageId) {
     [{text:"👥 Все пользователи",callback_data:"admin:users:0"}],
     [{text:"💳 История платежей",callback_data:"admin:payments:0"}],
     [{text:"📈 Выручка и подписки",callback_data:"admin:stats"}],
+    [{text:"📣 Рассылка",callback_data:"admin:broadcast"}],
     [{text:"⬅️ В меню",callback_data:"menu:home"}]
   ]}};
   if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
@@ -1135,6 +1262,7 @@ async function handleUpdate(u, env) {
     const command = (message.text || "").trim().split(/\s+/)[0].split("@")[0];
     const args = (message.text || "").trim().split(/\s+/).slice(1);
     if (await handleSubscriptionCommand(message, env, command, args)) return;
+    if (String(message.from.id) === String(env.ADMIN_ID) && await handleBroadcastDraftMessage(message,env)) return;
     if (command === "/testphoto") {
       const row = await env.DB.prepare(`
         SELECT m.media_type, m.file_id, m.caption, m.message_id
