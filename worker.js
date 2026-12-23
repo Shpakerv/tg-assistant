@@ -627,6 +627,24 @@ async function handleCallback(q, env) {
     if (chatId && String(chatId) === callerId) return showWelcomeScreen(chatId,callerId,env,q.message.message_id);
     return;
   }
+  if (q.data === "user:help") {
+    await tg("answerCallbackQuery", { callback_query_id: q.id }, env);
+    if (chatId && String(chatId) === callerId) {
+      const helpText = "📖 Как пользоваться Dialog Assistant\\n\\n" +
+        "1️⃣ Подключи бота к Telegram Business:\\n" +
+        "Открой Telegram → Настройки → Изменить профиль → Автоматизация чатов. Выбери @dialoggassistantbot, укажи нужные чаты и выдай доступные разрешения.\\n\\n" +
+        "2️⃣ Пользуйся Telegram как обычно.\\n" +
+        "Бот сохраняет доступные ему сообщения из подключённых чатов и фиксирует изменения и удаления.\\n\\n" +
+        "3️⃣ Просматривай архив.\\n" +
+        "В личном кабинете доступны архив переписок, последние сообщения, поиск и история изменений.\\n\\n" +
+        "4️⃣ Проверяй подключение и подписку.\\n" +
+        "Вернись на главный экран, чтобы посмотреть статус подключения и срок доступа.\\n\\n" +
+        "⚠️ Важно: бот работает только с данными и событиями, которые Telegram Business передаёт через Bot API. Защищённые и одноразовые медиа обходить нельзя.";
+      await tg("editMessageText", { chat_id: chatId, message_id: q.message.message_id, text: helpText,
+        reply_markup: { inline_keyboard: [[{ text: "⬅️ Назад", callback_data: "user:home" }]] } }, env);
+    }
+    return;
+  }
   if (!chatId || String(chatId) !== String(env.ADMIN_ID)) {
     await tg("answerCallbackQuery", { callback_query_id: q.id, text: "Нет доступа" }, env);
     return;
@@ -729,6 +747,7 @@ async function showWelcomeScreen(chatId,userId,env,messageId) {
     accessText+"\n\n"+connectionText+"\n\n"+
     "Подпиской и реферальной программой можно управлять с помощью кнопок ниже.";
   const payload={chat_id:chatId,text,reply_markup:{inline_keyboard:[
+    [{text:"📖 Как пользоваться?",callback_data:"user:help"}],
     [{text:"👤 Личный кабинет",callback_data:"user:account"}],
     [{text:"👥 Рефералы",callback_data:"user:referrals"}],
     [{text:"🔄 Продлить подписку",callback_data:"subscription:renew"}]
