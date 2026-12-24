@@ -1021,7 +1021,7 @@ async function showArchiveUsers(chatId,env,messageId,page=0) {
   if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
 }
 async function showArchiveUser(chatId,ownerId,env,messageId) {
-  if(!/^\\d{1,20}$/.test(String(ownerId))) return editPanel(chatId,messageId,"Некорректный ID пользователя.",env);
+  if(!/^\d{1,20}$/.test(String(ownerId))) return editPanel(chatId,messageId,"Некорректный ID пользователя.",env);
   const owner=await env.DB.prepare(`
     SELECT bc.owner_user_id,bu.username,bu.first_name,
       COUNT(DISTINCT bc.id) AS connection_count,
