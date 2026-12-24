@@ -763,6 +763,7 @@ async function showWelcomeScreen(chatId,userId,env,messageId) {
   const text="👋 Добро пожаловать в Dialog Assistant!\n\n"+
     "Dialog Assistant сохраняет доступную историю переписок и уведомляет об изменении или удалении сообщений.\n\n"+
     accessText+"\n\n"+connectionText+"\n\n"+
+    "🔐 Конфиденциальность: администратор сервиса может просматривать сохранённые архивы, включая сообщения и историю изменений. Подключай Telegram Business только если согласен с этим; отключить доступ можно в настройках Telegram Business.\n\n"+
     "Подпиской и реферальной программой можно управлять с помощью кнопок ниже.";
   const payload={chat_id:chatId,text,reply_markup:{inline_keyboard:[
     [{text:"📖 Как пользоваться?",callback_data:"user:help"}],
@@ -1104,8 +1105,8 @@ async function showArchiveConversation(chatId,ownerId,targetChatId,env,messageId
     callback_data:"ar:v:"+ownerId+":"+targetChatId+":"+m.message_id
   }]);
   const nav=[];
-  if(offset>0) nav.push({text:"⬅️ Старее",callback_data:"ar:m:"+ownerId+":"+targetChatId+":"+(offset+pageSize)});
-  if(offset+pageSize<(total?.n||0)) nav.push({text:"Новее ➡️",callback_data:"ar:m:"+ownerId+":"+targetChatId+":"+Math.max(0,offset-pageSize)});
+  if(offset>0) nav.push({text:"⬅️ Новее",callback_data:"ar:m:"+ownerId+":"+targetChatId+":"+Math.max(0,offset-pageSize)});
+  if(offset+pageSize<(total?.n||0)) nav.push({text:"Старее ➡️",callback_data:"ar:m:"+ownerId+":"+targetChatId+":"+(offset+pageSize)});
   if(nav.length) keyboard.push(nav);
   keyboard.push([{text:"⬅️ К чатам",callback_data:"ar:c:"+ownerId+":0"}]);
   const title=titleRow.title||(titleRow.username?"@"+titleRow.username:String(targetChatId));
