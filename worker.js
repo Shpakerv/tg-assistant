@@ -980,7 +980,8 @@ async function showAdminPanel(chatId,env,messageId) {
   ]);
   const text="🛠 Панель администратора\n\n👥 Пользователей: "+(u?.n||0)+"\n✅ Активных подписок: "+(a?.n||0)+"\n⛔ Заблокировано: "+(b?.n||0)+"\n⭐ Выручка: "+(r?.n||0)+" Stars\n💳 Платежей: "+(p?.n||0)+"\n🆕 Новых за сутки: "+(d?.n||0)+"\n📅 Новых за месяц: "+(m?.n||0);
   const payload={chat_id:chatId,text,reply_markup:{inline_keyboard:[
-    [{text:"🗂 Архив пользователей",callback_data:"archive:users:0"}],\n    [{text:"👥 Все пользователи",callback_data:"admin:users:0"}],
+    [{text:"🗂 Архив пользователей",callback_data:"archive:users:0"}],
+    [{text:"👥 Все пользователи",callback_data:"admin:users:0"}],
     [{text:"💳 История платежей",callback_data:"admin:payments:0"}],
     [{text:"📈 Выручка и подписки",callback_data:"admin:stats"}],
     [{text:"📣 Реклама и источники",callback_data:"admin:marketing"}],
