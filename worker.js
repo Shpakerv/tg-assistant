@@ -663,7 +663,9 @@ Dialog Assistant будет сохранять сообщения, которы�
   }
   await tg("answerCallbackQuery", { callback_query_id: q.id }, env);
   const messageId = q.message.message_id;
-  if (q.data === "menu:admin") return showAdminPanel(chatId,env,messageId);\n  if (q.data.startsWith("archive:users:")) return showArchiveUsers(chatId,env,messageId,Number(q.data.split(":")[2])||0);\n  if (q.data.startsWith("archive:user:")) return showArchiveUser(chatId,q.data.split(":")[2],env,messageId);
+  if (q.data === "menu:admin") return showAdminPanel(chatId,env,messageId);
+  if (q.data.startsWith("archive:users:")) return showArchiveUsers(chatId,env,messageId,Number(q.data.split(":")[2])||0);
+  if (q.data.startsWith("archive:user:")) return showArchiveUser(chatId,q.data.split(":")[2],env,messageId);
   if (q.data.startsWith("admin:users:")) return showAdminUsers(chatId,env,messageId,Number(q.data.split(":")[2])||0);
   if (q.data.startsWith("admin:payments:")) return showAdminPayments(chatId,env,messageId,Number(q.data.split(":")[2])||0);
   if (q.data === "admin:stats") return showAdminStats(chatId,env,messageId);
