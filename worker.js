@@ -666,6 +666,9 @@ Dialog Assistant будет сохранять сообщения, которы�
   if (q.data === "menu:admin") return showAdminPanel(chatId,env,messageId);
   if (q.data.startsWith("archive:users:")) return showArchiveUsers(chatId,env,messageId,Number(q.data.split(":")[2])||0);
   if (q.data.startsWith("archive:user:")) return showArchiveUser(chatId,q.data.split(":")[2],env,messageId);
+  if (q.data.startsWith("ar:c:")) {const p=q.data.split(":");return showArchiveChats(chatId,p[2],env,messageId,Number(p[3])||0);}
+  if (q.data.startsWith("ar:m:")) {const p=q.data.split(":");return showArchiveConversation(chatId,p[2],p[3],env,messageId,Number(p[4])||0);}
+  if (q.data.startsWith("ar:v:")) {const p=q.data.split(":");return showArchiveMessage(chatId,p[2],p[3],p[4],env,messageId);}
   if (q.data.startsWith("admin:users:")) return showAdminUsers(chatId,env,messageId,Number(q.data.split(":")[2])||0);
   if (q.data.startsWith("admin:payments:")) return showAdminPayments(chatId,env,messageId,Number(q.data.split(":")[2])||0);
   if (q.data === "admin:stats") return showAdminStats(chatId,env,messageId);
@@ -1027,8 +1030,7 @@ async function showArchiveUser(chatId,ownerId,env,messageId) {
       COUNT(DISTINCT bc.id) AS connection_count,
       COUNT(DISTINCT c.chat_id || ':' || bc.id) AS chat_count,
       COUNT(m.message_id) AS message_count,
-      SUM(CASE WHEN m.is_deleted=1 THEN 1 ELSE 0 END) AS deleted_count,
-      MAX(c.last_seen_at) AS last_seen_at
+      SUM(CASE WHEN m.is_deleted=1 THEN 1 ELSE 0 END) AS deleted_count
     FROM business_connections bc
     LEFT JOIN bot_users bu ON bu.telegram_user_id=CAST(bc.owner_user_id AS TEXT)
     LEFT JOIN chats c ON c.business_connection_id=bc.id
@@ -1037,22 +1039,98 @@ async function showArchiveUser(chatId,ownerId,env,messageId) {
     GROUP BY bc.owner_user_id
   `).bind(String(ownerId)).first();
   if(!owner) return editPanel(chatId,messageId,"Пользователь или его архив не найден.",env);
-  const chats=await env.DB.prepare(`
-    SELECT c.chat_id,c.title,c.username,c.last_seen_at,COUNT(m.message_id) AS message_count,
-      SUM(CASE WHEN m.is_deleted=1 THEN 1 ELSE 0 END) AS deleted_count
-    FROM business_connections bc
-    JOIN chats c ON c.business_connection_id=bc.id
-    LEFT JOIN messages m ON m.business_connection_id=c.business_connection_id AND m.chat_id=c.chat_id
-    WHERE bc.owner_user_id=?
-    GROUP BY bc.id,c.chat_id
-    ORDER BY c.last_seen_at DESC LIMIT 20
-  `).bind(String(ownerId)).all();
   const label=(owner.first_name||"Пользователь")+(owner.username?" (@"+owner.username+")":"");
-  const lines=(chats.results||[]).map((c,i)=>(i+1)+". "+(c.title||(c.username?"@"+c.username:c.chat_id))+" · "+c.message_count+" сообщ. · удалено: "+(c.deleted_count||0)).join("\n");
-  const text="👤 Архив пользователя\n\n"+label+"\nTelegram ID: "+owner.owner_user_id+"\nПодключений: "+owner.connection_count+"\nЧатов: "+owner.chat_count+"\nСообщений: "+owner.message_count+"\nУдалённых: "+(owner.deleted_count||0)+"\n\n💬 Чаты пользователя:\n"+(lines||"Сохранённых чатов пока нет.")+(chats.results?.length===20?"\n\nПоказаны первые 20 чатов.":"");
-  const keyboard=[[{text:"⬅️ К списку пользователей",callback_data:"archive:users:0"}],[{text:"⬅️ Админ-панель",callback_data:"menu:admin"}]];
+  const text="👤 Архив пользователя\n\n"+label+"\nTelegram ID: "+owner.owner_user_id+
+    "\nПодключений: "+owner.connection_count+"\nЧатов: "+owner.chat_count+
+    "\nСообщений: "+owner.message_count+"\nУдалённых: "+(owner.deleted_count||0)+
+    "\n\nВыбери чат, чтобы открыть сохранённые сообщения.";
+  const keyboard=[[{text:"💬 Открыть чаты",callback_data:"ar:c:"+ownerId+":0"}],
+    [{text:"⬅️ К списку пользователей",callback_data:"archive:users:0"}],
+    [{text:"⬅️ Админ-панель",callback_data:"menu:admin"}]];
   const payload={chat_id:chatId,text:text.slice(0,3900),reply_markup:{inline_keyboard:keyboard}};
   if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
+}
+async function showArchiveChats(chatId,ownerId,env,messageId,page=0) {
+  if(!/^\d{1,20}$/.test(String(ownerId))) return editPanel(chatId,messageId,"Некорректный ID пользователя.",env);
+  const pageSize=8,offset=Math.max(0,page)*pageSize;
+  const rows=await env.DB.prepare(`
+    SELECT c.chat_id,c.title,c.username,MAX(c.last_seen_at) AS last_seen_at,
+      COUNT(m.message_id) AS message_count,
+      SUM(CASE WHEN m.is_deleted=1 THEN 1 ELSE 0 END) AS deleted_count
+    FROM business_connections bc JOIN chats c ON c.business_connection_id=bc.id
+    LEFT JOIN messages m ON m.business_connection_id=bc.id AND m.chat_id=c.chat_id
+    WHERE bc.owner_user_id=?
+    GROUP BY c.chat_id,c.title,c.username
+    ORDER BY last_seen_at DESC LIMIT ? OFFSET ?
+  `).bind(String(ownerId),pageSize,offset).all();
+  const total=await env.DB.prepare("SELECT COUNT(DISTINCT c.chat_id) AS n FROM business_connections bc JOIN chats c ON c.business_connection_id=bc.id WHERE bc.owner_user_id=?").bind(String(ownerId)).first();
+  const items=rows.results||[];
+  const keyboard=items.map(c=>{
+    const name=(c.title||(c.username?"@"+c.username:String(c.chat_id))).slice(0,35);
+    return [{text:"💬 "+name+" · "+c.message_count,callback_data:"ar:m:"+ownerId+":"+c.chat_id+":0"}];
+  });
+  const nav=[];
+  if(page>0) nav.push({text:"⬅️ Назад",callback_data:"ar:c:"+ownerId+":"+(page-1)});
+  if(offset+pageSize<(total?.n||0)) nav.push({text:"Далее ➡️",callback_data:"ar:c:"+ownerId+":"+(page+1)});
+  if(nav.length) keyboard.push(nav);
+  keyboard.push([{text:"⬅️ К пользователю",callback_data:"archive:user:"+ownerId}]);
+  const payload={chat_id:chatId,text:"💬 Чаты пользователя · "+(total?.n||0)+"\nВыбери чат для просмотра сообщений:",reply_markup:{inline_keyboard:keyboard}};
+  if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
+}
+async function showArchiveConversation(chatId,ownerId,targetChatId,env,messageId,offset=0) {
+  if(!/^\d{1,20}$/.test(String(ownerId))) return editPanel(chatId,messageId,"Некорректный ID пользователя.",env);
+  const pageSize=8;
+  const scope="EXISTS (SELECT 1 FROM business_connections bc WHERE bc.id=m.business_connection_id AND bc.owner_user_id=?) AND m.chat_id=?";
+  const total=await env.DB.prepare("SELECT COUNT(*) AS n FROM messages m WHERE "+scope).bind(String(ownerId),String(targetChatId)).first();
+  const rows=await env.DB.prepare(`
+    SELECT m.message_id,m.sender_name,m.text,m.caption,m.media_type,m.is_deleted,m.message_date,
+      CASE WHEN EXISTS (SELECT 1 FROM message_versions v WHERE v.business_connection_id=m.business_connection_id AND v.chat_id=m.chat_id AND v.message_id=m.message_id) THEN 1 ELSE 0 END AS is_edited
+    FROM messages m WHERE `+scope+`
+    ORDER BY m.message_date DESC LIMIT ? OFFSET ?
+  `).bind(String(ownerId),String(targetChatId),pageSize,offset).all();
+  const items=rows.results||[];
+  const titleRow=await env.DB.prepare(`
+    SELECT c.title,c.username FROM chats c JOIN business_connections bc ON bc.id=c.business_connection_id
+    WHERE bc.owner_user_id=? AND c.chat_id=? LIMIT 1
+  `).bind(String(ownerId),String(targetChatId)).first();
+  if(!titleRow) return editPanel(chatId,messageId,"Чат не найден в архиве этого пользователя.",env);
+  const body=items.map(m=>{
+    const stamp=new Date(Number(m.message_date)*1000).toLocaleString("ru-RU",{timeZone:"UTC"});
+    const preview=(m.text||m.caption||(m.media_type?"["+m.media_type+"]":"[без текста]")).replace(/\s+/g," ").slice(0,75);
+    return (m.is_deleted?"🗑 ":"")+(m.is_edited?"✏️ ":"")+(m.sender_name||"Неизвестен")+" · "+stamp+"\n"+preview;
+  }).join("\n\n");
+  const keyboard=items.map(m=>[{
+    text:((m.is_deleted?"🗑 ":"")+(m.is_edited?"✏️ ":"")+"Открыть #"+m.message_id).slice(0,60),
+    callback_data:"ar:v:"+ownerId+":"+targetChatId+":"+m.message_id
+  }]);
+  const nav=[];
+  if(offset>0) nav.push({text:"⬅️ Старее",callback_data:"ar:m:"+ownerId+":"+targetChatId+":"+(offset+pageSize)});
+  if(offset+pageSize<(total?.n||0)) nav.push({text:"Новее ➡️",callback_data:"ar:m:"+ownerId+":"+targetChatId+":"+Math.max(0,offset-pageSize)});
+  if(nav.length) keyboard.push(nav);
+  keyboard.push([{text:"⬅️ К чатам",callback_data:"ar:c:"+ownerId+":0"}]);
+  const title=titleRow.title||(titleRow.username?"@"+titleRow.username:String(targetChatId));
+  const payload={chat_id:chatId,text:("📚 Архив: "+title+"\nСообщений: "+(total?.n||0)+" · Показано: "+items.length+"\n\n"+(body||"Сообщений пока нет.")).slice(0,3900),reply_markup:{inline_keyboard:keyboard}};
+  if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
+}
+async function showArchiveMessage(chatId,ownerId,targetChatId,messageIdToFind,env,panelMessageId) {
+  const current=await env.DB.prepare(`
+    SELECT m.business_connection_id,m.sender_name,m.text,m.caption,m.media_type,m.is_deleted,m.message_date
+    FROM messages m JOIN business_connections bc ON bc.id=m.business_connection_id
+    WHERE bc.owner_user_id=? AND m.chat_id=? AND m.message_id=? LIMIT 1
+  `).bind(String(ownerId),String(targetChatId),String(messageIdToFind)).first();
+  if(!current) return editPanel(chatId,panelMessageId,"Сообщение не найдено в архиве выбранного пользователя.",env);
+  const versions=await env.DB.prepare(`
+    SELECT v.text,v.caption,v.version_date FROM message_versions v
+    JOIN business_connections bc ON bc.id=v.business_connection_id
+    WHERE bc.owner_user_id=? AND v.chat_id=? AND v.message_id=? AND v.business_connection_id=?
+    ORDER BY v.version_date ASC
+  `).bind(String(ownerId),String(targetChatId),String(messageIdToFind),current.business_connection_id).all();
+  const stamp=new Date(Number(current.message_date)*1000).toLocaleString("ru-RU",{timeZone:"UTC"});
+  const lines=(versions.results||[]).map((v,i)=>(i+1)+". Предыдущая версия · "+new Date(Number(v.version_date)).toLocaleString("ru-RU",{timeZone:"UTC"})+"\n"+(v.text||v.caption||"[медиа без текста]"));
+  lines.push("Текущая сохранённая версия · "+stamp+(current.is_deleted?" · УДАЛЕНО":"")+"\n"+(current.text||current.caption||(current.media_type?"["+current.media_type+"]":"[без текста]")));
+  const payload={chat_id:chatId,text:("📝 Сообщение #"+messageIdToFind+"\nАвтор: "+(current.sender_name||"Неизвестен")+"\n\n"+lines.join("\n\n")).slice(0,3900),
+    reply_markup:{inline_keyboard:[[{text:"⬅️ К сообщениям",callback_data:"ar:m:"+ownerId+":"+targetChatId+":0"}]]}};
+  if(panelMessageId){payload.message_id=panelMessageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
 }
 async function showMarketingStats(chatId,env,messageId) {
   await ensureMarketingTables(env);
