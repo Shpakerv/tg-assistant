@@ -663,7 +663,7 @@ Dialog Assistant будет сохранять сообщения, которы�
   }
   await tg("answerCallbackQuery", { callback_query_id: q.id }, env);
   const messageId = q.message.message_id;
-  if (q.data === "menu:admin") return showAdminPanel(chatId,env,messageId);
+  if (q.data === "menu:admin") return showAdminPanel(chatId,env,messageId);\n  if (q.data.startsWith("archive:users:")) return showArchiveUsers(chatId,env,messageId,Number(q.data.split(":")[2])||0);\n  if (q.data.startsWith("archive:user:")) return showArchiveUser(chatId,q.data.split(":")[2],env,messageId);
   if (q.data.startsWith("admin:users:")) return showAdminUsers(chatId,env,messageId,Number(q.data.split(":")[2])||0);
   if (q.data.startsWith("admin:payments:")) return showAdminPayments(chatId,env,messageId,Number(q.data.split(":")[2])||0);
   if (q.data === "admin:stats") return showAdminStats(chatId,env,messageId);
@@ -978,12 +978,77 @@ async function showAdminPanel(chatId,env,messageId) {
   ]);
   const text="🛠 Панель администратора\n\n👥 Пользователей: "+(u?.n||0)+"\n✅ Активных подписок: "+(a?.n||0)+"\n⛔ Заблокировано: "+(b?.n||0)+"\n⭐ Выручка: "+(r?.n||0)+" Stars\n💳 Платежей: "+(p?.n||0)+"\n🆕 Новых за сутки: "+(d?.n||0)+"\n📅 Новых за месяц: "+(m?.n||0);
   const payload={chat_id:chatId,text,reply_markup:{inline_keyboard:[
-    [{text:"👥 Все пользователи",callback_data:"admin:users:0"}],
+    [{text:"🗂 Архив пользователей",callback_data:"archive:users:0"}],\n    [{text:"👥 Все пользователи",callback_data:"admin:users:0"}],
     [{text:"💳 История платежей",callback_data:"admin:payments:0"}],
     [{text:"📈 Выручка и подписки",callback_data:"admin:stats"}],
     [{text:"📣 Реклама и источники",callback_data:"admin:marketing"}],
     [{text:"⬅️ В меню",callback_data:"menu:home"}]
   ]}};
+  if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
+}
+async function showArchiveUsers(chatId,env,messageId,page=0) {
+  const pageSize=8, offset=Math.max(0,page)*pageSize;
+  const total=await env.DB.prepare("SELECT COUNT(DISTINCT owner_user_id) AS n FROM business_connections").first();
+  const rows=await env.DB.prepare(`
+    SELECT bc.owner_user_id,
+      bu.username, bu.first_name,
+      COUNT(DISTINCT bc.id) AS connection_count,
+      COUNT(DISTINCT c.chat_id || ':' || bc.id) AS chat_count,
+      COUNT(m.message_id) AS message_count,
+      MAX(c.last_seen_at) AS last_seen_at
+    FROM business_connections bc
+    LEFT JOIN bot_users bu ON bu.telegram_user_id=CAST(bc.owner_user_id AS TEXT)
+    LEFT JOIN chats c ON c.business_connection_id=bc.id
+    LEFT JOIN messages m ON m.business_connection_id=bc.id AND m.chat_id=c.chat_id
+    GROUP BY bc.owner_user_id
+    ORDER BY last_seen_at DESC
+    LIMIT ? OFFSET ?
+  `).bind(pageSize,offset).all();
+  const items=rows.results||[];
+  const keyboard=items.map(u=>{
+    const label=(u.first_name||"Пользователь")+(u.username?" · @"+u.username:"")+" · "+u.chat_count+" чатов";
+    return [{text:label.slice(0,60),callback_data:"archive:user:"+u.owner_user_id}];
+  });
+  const nav=[];
+  if(page>0) nav.push({text:"⬅️ Назад",callback_data:"archive:users:"+(page-1)});
+  if(offset+pageSize<(total?.n||0)) nav.push({text:"Далее ➡️",callback_data:"archive:users:"+(page+1)});
+  if(nav.length) keyboard.push(nav);
+  keyboard.push([{text:"⬅️ Админ-панель",callback_data:"menu:admin"}]);
+  const payload={chat_id:chatId,text:"🗂 Пользователи с подключённым архивом\n\nВсего: "+(total?.n||0)+"\nСтраница: "+(page+1)+"\n\nВыбери пользователя, чтобы посмотреть сводку его архива:",reply_markup:{inline_keyboard:keyboard}};
+  if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
+}
+async function showArchiveUser(chatId,ownerId,env,messageId) {
+  if(!/^\\d{1,20}$/.test(String(ownerId))) return editPanel(chatId,messageId,"Некорректный ID пользователя.",env);
+  const owner=await env.DB.prepare(`
+    SELECT bc.owner_user_id,bu.username,bu.first_name,
+      COUNT(DISTINCT bc.id) AS connection_count,
+      COUNT(DISTINCT c.chat_id || ':' || bc.id) AS chat_count,
+      COUNT(m.message_id) AS message_count,
+      SUM(CASE WHEN m.is_deleted=1 THEN 1 ELSE 0 END) AS deleted_count,
+      MAX(c.last_seen_at) AS last_seen_at
+    FROM business_connections bc
+    LEFT JOIN bot_users bu ON bu.telegram_user_id=CAST(bc.owner_user_id AS TEXT)
+    LEFT JOIN chats c ON c.business_connection_id=bc.id
+    LEFT JOIN messages m ON m.business_connection_id=bc.id AND m.chat_id=c.chat_id
+    WHERE bc.owner_user_id=?
+    GROUP BY bc.owner_user_id
+  `).bind(String(ownerId)).first();
+  if(!owner) return editPanel(chatId,messageId,"Пользователь или его архив не найден.",env);
+  const chats=await env.DB.prepare(`
+    SELECT c.chat_id,c.title,c.username,c.last_seen_at,COUNT(m.message_id) AS message_count,
+      SUM(CASE WHEN m.is_deleted=1 THEN 1 ELSE 0 END) AS deleted_count
+    FROM business_connections bc
+    JOIN chats c ON c.business_connection_id=bc.id
+    LEFT JOIN messages m ON m.business_connection_id=c.business_connection_id AND m.chat_id=c.chat_id
+    WHERE bc.owner_user_id=?
+    GROUP BY bc.id,c.chat_id
+    ORDER BY c.last_seen_at DESC LIMIT 20
+  `).bind(String(ownerId)).all();
+  const label=(owner.first_name||"Пользователь")+(owner.username?" (@"+owner.username+")":"");
+  const lines=(chats.results||[]).map((c,i)=>(i+1)+". "+(c.title||(c.username?"@"+c.username:c.chat_id))+" · "+c.message_count+" сообщ. · удалено: "+(c.deleted_count||0)).join("\n");
+  const text="👤 Архив пользователя\n\n"+label+"\nTelegram ID: "+owner.owner_user_id+"\nПодключений: "+owner.connection_count+"\nЧатов: "+owner.chat_count+"\nСообщений: "+owner.message_count+"\nУдалённых: "+(owner.deleted_count||0)+"\n\n💬 Чаты пользователя:\n"+(lines||"Сохранённых чатов пока нет.")+(chats.results?.length===20?"\n\nПоказаны первые 20 чатов.":"");
+  const keyboard=[[{text:"⬅️ К списку пользователей",callback_data:"archive:users:0"}],[{text:"⬅️ Админ-панель",callback_data:"menu:admin"}]];
+  const payload={chat_id:chatId,text:text.slice(0,3900),reply_markup:{inline_keyboard:keyboard}};
   if(messageId){payload.message_id=messageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
 }
 async function showMarketingStats(chatId,env,messageId) {
