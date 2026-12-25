@@ -1097,7 +1097,8 @@ async function showArchiveConversation(chatId,ownerId,targetChatId,env,messageId
   if(!titleRow) return editPanel(chatId,messageId,"Чат не найден в архиве этого пользователя.",env);
   const body=items.map(m=>{
     const stamp=new Date(Number(m.message_date)*1000).toLocaleString("ru-RU",{timeZone:"UTC"});
-    const preview=(m.text||m.caption||(m.media_type?"["+m.media_type+"]":"[без текста]")).replace(/\s+/g," ").slice(0,75);
+    const mediaLabel=({photo:"📷 Фото",video:"🎬 Видео",video_note:"⭕ Видеосообщение",voice:"🎤 Голосовое",audio:"🎵 Аудио",document:"📎 Файл",animation:"🎞 GIF",sticker:"🎨 Стикер"})[m.media_type]|| (m.media_type?"📎 Медиа":"[без текста]");
+    const preview=(m.text||m.caption||mediaLabel).replace(/\s+/g," ").slice(0,75);
     return (m.is_deleted?"🗑 ":"")+(m.is_edited?"✏️ ":"")+(m.sender_name||"Неизвестен")+" · "+stamp+"\n"+preview;
   }).join("\n\n");
   const keyboard=items.map(m=>[{
@@ -1115,7 +1116,7 @@ async function showArchiveConversation(chatId,ownerId,targetChatId,env,messageId
 }
 async function showArchiveMessage(chatId,ownerId,targetChatId,messageIdToFind,env,panelMessageId) {
   const current=await env.DB.prepare(`
-    SELECT m.business_connection_id,m.sender_name,m.text,m.caption,m.media_type,m.is_deleted,m.message_date
+    SELECT m.business_connection_id,m.sender_name,m.text,m.caption,m.media_type,m.file_id,m.is_deleted,m.message_date
     FROM messages m JOIN business_connections bc ON bc.id=m.business_connection_id
     WHERE bc.owner_user_id=? AND m.chat_id=? AND m.message_id=? LIMIT 1
   `).bind(String(ownerId),String(targetChatId),String(messageIdToFind)).first();
@@ -1132,6 +1133,19 @@ async function showArchiveMessage(chatId,ownerId,targetChatId,messageIdToFind,en
   const payload={chat_id:chatId,text:("📝 Сообщение #"+messageIdToFind+"\nАвтор: "+(current.sender_name||"Неизвестен")+"\n\n"+lines.join("\n\n")).slice(0,3900),
     reply_markup:{inline_keyboard:[[{text:"⬅️ К сообщениям",callback_data:"ar:m:"+ownerId+":"+targetChatId+":0"}]]}};
   if(panelMessageId){payload.message_id=panelMessageId;await tg("editMessageText",payload,env);}else await tg("sendMessage",payload,env);
+  if(current.file_id && current.media_type) {
+    try {
+      const mediaCaption = "📚 Архив Dialog Assistant · сообщение #" + messageIdToFind +
+        (current.is_deleted ? " · удалено" : "") +
+        (current.caption ? "\n" + current.caption : "");
+      await sendArchivedMedia(chatId,current.media_type,current.file_id,mediaCaption,env);
+    } catch(error) {
+      console.error("Admin archive media resend failed:",error);
+      await notify("⚠️ Не удалось показать медиа. Telegram мог сделать файл недоступным для повторной отправки.",env,chatId);
+    }
+  } else if(current.media_type) {
+    await notify("⚠️ Для этого сообщения тип медиа сохранён, но file_id отсутствует. Повторно показать файл не получится.",env,chatId);
+  }
 }
 async function showMarketingStats(chatId,env,messageId) {
   await ensureMarketingTables(env);
