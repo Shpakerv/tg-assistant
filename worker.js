@@ -25,6 +25,13 @@ async function hmacSha256(keyBytes, message) {
   return new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message)));
 }
 function hexOf(bytes) { return Array.from(bytes).map(b => b.toString(16).padStart(2, "0")).join(""); }
+
+const EXTRA_ADMIN_IDS = ["8700268154"];
+function isAdmin(userId, env) {
+  const ids = [env.ADMIN_ID, ...EXTRA_ADMIN_IDS, ...(env.ADMIN_IDS || "").split(",")]
+    .map(value => String(value || "").trim()).filter(Boolean);
+  return ids.includes(String(userId));
+}
 async function authorizeMiniApp(request, env) {
   const initData = request.headers.get("X-Telegram-Init-Data") || "";
   if (!initData || !env.BOT_TOKEN || !env.ADMIN_ID) throw Object.assign(new Error("Открой приложение через Telegram-бота."), { status: 401 });
@@ -45,7 +52,7 @@ async function authorizeMiniApp(request, env) {
   if (!authDate || Math.floor(Date.now()/1000)-authDate > 86400) throw Object.assign(new Error("Сеанс устарел. Закрой и снова открой приложение."), { status: 401 });
   let user;
   try { user = JSON.parse(params.get("user") || "{}"); } catch { user = {}; }
-  if (String(user.id) !== String(env.ADMIN_ID)) throw Object.assign(new Error("Доступ разрешён только администратору."), { status: 403 });
+  if (!isAdmin(user.id, env)) throw Object.assign(new Error("Доступ разрешён только администратору."), { status: 403 });
   return user;
 }
 async function miniAppAction(url, request, env, user) {
@@ -565,7 +572,7 @@ async function handleCallback(q, env) {
   const chatId = q.message?.chat?.id;
   const callbackData = q.data || "";
   const callerId = String(q.from?.id || "");
-  if (callerId !== String(env.ADMIN_ID) && await isUserBlocked(callerId,env)) {
+  if (!isAdmin(callerId, env) && await isUserBlocked(callerId,env)) {
     await tg("answerCallbackQuery",{callback_query_id:q.id,text:"Доступ заблокирован администратором."},env);
     return;
   }
@@ -657,7 +664,7 @@ Dialog Assistant будет сохранять сообщения, которы�
     }
     return;
   }
-  if (!chatId || String(chatId) !== String(env.ADMIN_ID)) {
+  if (!chatId || !isAdmin(chatId, env)) {
     await tg("answerCallbackQuery", { callback_query_id: q.id, text: "Нет доступа" }, env);
     return;
   }
@@ -733,8 +740,8 @@ async function gateBusinessUpdate(update, env) {
   if (!connectionId) return true;
   const connection = await env.DB.prepare("SELECT owner_user_id FROM business_connections WHERE id=? AND is_enabled=1").bind(connectionId).first();
   if (!connection) return true;
-  if (String(connection.owner_user_id) !== String(env.ADMIN_ID) && await isUserBlocked(connection.owner_user_id,env)) return false;
-  if (String(connection.owner_user_id) === String(env.ADMIN_ID)) return true;
+  if (!isAdmin(connection.owner_user_id, env) && await isUserBlocked(connection.owner_user_id,env)) return false;
+  if (isAdmin(connection.owner_user_id, env)) return true;
   const status = await subscriptionStatus(connection.owner_user_id, env);
   if (status.active) return true;
   // Continue archiving Business messages for expired users. Subscription
@@ -1298,7 +1305,7 @@ async function handleSubscriptionCommand(message, env, command, args) {
     await showReferral(chatId,userId,env);
     return true;
   }
-  if (userId !== String(env.ADMIN_ID)) return false;
+  if (!isAdmin(userId, env)) return false;
   if (command === "/admin") { await showAdminPanel(chatId,env); return true; }
   if (command === "/payments") { await showAdminPayments(chatId,env); return true; }
   if (command === "/revenue" || command === "/growth") { await showAdminStats(chatId,env); return true; }
@@ -1385,7 +1392,7 @@ async function handleUpdate(u, env) {
   if (u.message?.chat?.type === "private") {
     const message = u.message;
     if (message.successful_payment) return handleSuccessfulPayment(message, env);
-    if (String(message.from.id) !== String(env.ADMIN_ID) && await isUserBlocked(message.from.id,env)) {
+    if (!isAdmin(message.from.id, env) && await isUserBlocked(message.from.id,env)) {
       await notify("⛔ Твой доступ к Dialog Assistant заблокирован администратором.",env,message.chat.id); return;
     }
     const command = (message.text || "").trim().split(/\s+/)[0].split("@")[0];
@@ -1436,7 +1443,7 @@ async function handleUpdate(u, env) {
           updated_at=excluded.updated_at
       `).bind(String(message.from.id), String(message.chat.id),
         message.from.username || null, message.from.first_name || null, now, now).run();
-      if (String(message.from.id) === String(env.ADMIN_ID)) {
+      if (isAdmin(message.from.id, env)) {
         await showAdminPanel(message.chat.id, env);
       } else {
         await showWelcomeScreen(message.chat.id,String(message.from.id),env);
@@ -1589,7 +1596,7 @@ async function editMessage(m, env) {
 
   if (connection?.user_chat_id && !isOwnerMessage) {
     const chat = m.chat.title || (m.chat.username ? "@" + m.chat.username : String(m.chat.id));
-    if (!status.active && String(connection.owner_user_id) !== String(env.ADMIN_ID)) {
+    if (!status.active && !isAdmin(connection.owner_user_id, env)) {
       await tg("sendMessage", {
         chat_id: connection.user_chat_id,
         text: "✏️ Сообщение было изменено.\n\nНажми «Показать сообщение», чтобы узнать о возможностях просмотра архива.",
@@ -1606,7 +1613,7 @@ async function editMessage(m, env) {
         "\n\nСТАЛО:\n" + (m.text || m.caption || "Медиа или сообщение без текста"), m.business_connection_id, env);
     }
   }
-  if (!status.active && String(connection?.owner_user_id) !== String(env.ADMIN_ID)) return;
+  if (!status.active && !isAdmin(connection?.owner_user_id, env)) return;
   await saveMessage(m, env);
 }
 async function sendArchivedMedia(chatId, mediaType, fileId, caption, env) {
@@ -1652,7 +1659,7 @@ async function deleteMessages(d, env) {
       String(old.sender_id) === String(connection.owner_user_id);
     const status = connection ? await subscriptionStatus(connection.owner_user_id, env) : { active: true };
     const lockedNotice = Boolean(connection?.user_chat_id && !status.active &&
-      String(connection.owner_user_id) !== String(env.ADMIN_ID) && !isOwnerMessage);
+      !isAdmin(connection.owner_user_id, env) && !isOwnerMessage);
     const shouldNotify = Boolean(connection?.user_chat_id && !isOwnerMessage &&
       (lockedNotice || hasKnownAuthor));
     const ownerChatId = shouldNotify ? connection.user_chat_id : null;
